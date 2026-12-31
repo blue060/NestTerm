@@ -2096,7 +2096,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.0</small>
+      <Settings2 />偏好设置<small>v0.19.1</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2693,7 +2693,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.0</b
+          <b>NestTerm 0.19.1</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small
