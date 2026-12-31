@@ -1,6 +1,11 @@
 name: Package NestTerm
 on:
   workflow_dispatch:
+    inputs:
+      mac_only:
+        type: boolean
+        default: false
+        description: Rebuild only the Apple Silicon package
   push:
     tags: ['v*']
 permissions:
@@ -10,16 +15,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            bundles: app,dmg
-            name: macos
-          - os: windows-latest
-            bundles: nsis
-            name: windows
-          - os: ubuntu-24.04
-            bundles: deb,appimage
-            name: linux
+        include: >-
+          ${{ fromJSON(inputs.mac_only &&
+            '[{"os":"macos-15","bundles":"app,dmg","name":"macos"}]' ||
+            '[{"os":"macos-15","bundles":"app,dmg","name":"macos"},
+              {"os":"windows-latest","bundles":"nsis","name":"windows"},
+              {"os":"ubuntu-24.04","bundles":"deb,appimage","name":"linux"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +41,13 @@ jobs:
       - run: npm ci
       - run: npx vitest run
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - if: runner.os == 'macOS'
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
       - run: npm run tauri build -- --ci --bundles ${{ matrix.bundles }}
+      - if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/NestTerm.app
+          hdiutil verify src-tauri/target/release/bundle/dmg/*.dmg
       - if: runner.os == 'Windows'
         name: Verify Windows install, launch and uninstall
         timeout-minutes: 5
