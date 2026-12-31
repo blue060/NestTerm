@@ -1787,6 +1787,38 @@ function syncAddresses(rows: Address[]) {
   }));
   hosts.value = [...next, ...hosts.value.filter((h) => h.protocol === "串口")];
 }
+const migrationFile = ref<File>();
+const migrationPassword = ref("");
+const importing = ref(false);
+function chooseMigration(event: Event) {
+  migrationFile.value = (event.target as HTMLInputElement).files?.[0];
+  syncMsg.value = "";
+}
+async function importTermora() {
+  const file = migrationFile.value;
+  if (!file || importing.value) return;
+  importing.value = true;
+  try {
+    if (file.size > 8 * 1024 * 1024) throw Error("文件超过 8 MiB");
+    const [items, skipped] = await invoke<[unknown[], number]>("import_termora", {
+      text: await file.text(), password: migrationPassword.value.trim(),
+    });
+    const before = hosts.value.length;
+    mergeHosts(items);
+    syncMsg.value += "，重复 " + (items.length - hosts.value.length + before) +
+      " 台，非 SSH 或信息不全 " + skipped + " 台";
+  } catch (error) {
+    syncMsg.value = String(error);
+  } finally {
+    importing.value = false;
+    migrationPassword.value = "";
+  }
+}
+watch([section, settings], () => {
+  migrationFile.value = undefined;
+  migrationPassword.value = "";
+  syncMsg.value = "";
+});
 function exportList() {
   syncData.value = JSON.stringify(addresses(), null, 2);
   syncMsg.value = "已生成地址簿，可复制到另一台设备";
@@ -2611,6 +2643,15 @@ function mergeHosts(list: unknown[]) {
           >
         </section>
         <section v-else-if="section === '同步'">
+          <b>从 Termora 导入</b>
+          <small>选择 Termora「设置 → 同步 → 导出」的 JSON 或六列 CSV。只导入 SSH 主机和分组，跳过重复项。不会导入密码、私钥或自动执行命令。</small>
+          <input type="file" accept=".json,.csv" aria-label="Termora 导出文件" :disabled="importing" @change="chooseMigration" />
+          <input v-if="migrationFile" v-model="migrationPassword" type="password" autocomplete="off"
+            :disabled="importing" placeholder="导出密码（未加密请留空）" />
+          <button type="button" :disabled="!migrationFile || importing" @click="importTermora">
+            {{ importing ? "正在读取…" : "导入 Termora 主机" }}
+          </button>
+          <small v-if="migrationFile" role="status">{{ syncMsg }}</small>
           <Cloud
             :reconcile="syncAddresses"
             :addresses="addresses"
@@ -2628,7 +2669,7 @@ function mergeHosts(list: unknown[]) {
             <button type="button" @click="exportList">生成地址簿</button
             ><button type="button" @click="importList">导入</button>
           </div>
-          {{ syncMsg }}
+          <small v-if="!migrationFile" role="status">{{ syncMsg }}</small>
         </section>
         <section v-else-if="section === '安全'">
           <b>主机指纹与{{vaultName}}</b>

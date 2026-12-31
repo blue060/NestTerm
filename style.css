@@ -1239,7 +1239,7 @@ nav .actions button.on {
   --line: #30424f;
   --soft: #102b3d;
   --tint: #122e42;
-  --ink: #d4dae0;
+  --ink: #d6deeb;
   --muted: #a4b1bd;
   --button: #4c6fac !important;
 }
@@ -1776,6 +1776,13 @@ nav .actions button:hover {
 }
 :root[data-typeface="serif"] {
   --ui-font: "Songti SC", "STSong", "SimSun", serif;
+}
+:root[data-windows="true"]:is([data-typeface="rounded"], [data-typeface="system"]) {
+  --ui-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+}
+:root[data-windows="true"] :is(button, input, select, textarea, .group, .session-tab) {
+  font-synthesis: none;
+  letter-spacing: normal;
 }
 body,
 button,

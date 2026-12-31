@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod challenge;
 mod cloud;
+mod migration;
 mod desktop;
 mod keys;
 mod local;
@@ -208,6 +209,7 @@ fn main() {
             challenge::interactive,
             challenge::answer,
             cloud::cloud_sync,
+            migration::import_termora,
             vault::credential_backend,
             vnc::vnc_open,
             vnc::vnc_io,

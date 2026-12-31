@@ -69,34 +69,33 @@ fn sync(
     url: &str,
     user: &str,
     token: &str,
-    secret: &str,
     upload: Option<String>,
     etag: &str,
 ) -> Result<Snapshot> {
-    if token.is_empty() || (!secret.is_empty() && (secret.chars().count() < 6 || secret == token)) {
-        return Err("同步口令至少 6 位".into());
+    if token.is_empty() || user.trim().is_empty() {
+        return Err("请填写 WebDAV 用户名和应用密码".into());
     }
-    let secret = if secret.is_empty() { token } else { secret };
-    let url = Url::parse(url).map_err(|_| "请输入 HTTP(S) 文件地址")?;
+    let mut url = Url::parse(url.trim()).map_err(|_| "请输入 HTTP(S) 文件或目录地址")?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || url.path().ends_with('/')
     {
         return Err("请使用不带凭据、参数和片段的 HTTP(S) 文件地址".into());
+    }
+    if url.path().ends_with('/') {
+        url = url.join("NestTerm.bin").map_err(err)?;
     }
     let client = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(25))
         .build()
         .map_err(err)?;
-    let writing = upload.is_some();
-    let request = if let Some(data) = upload {
+    let request = if let Some(data) = upload.as_ref() {
         let put = client
-            .put(url)
-            .body(seal(secret, &data)?)
+            .put(url.clone())
+            .body(seal(token, data)?)
             .header("Content-Type", "application/octet-stream");
         if etag.is_empty() {
             put.header(IF_NONE_MATCH, "*")
@@ -106,13 +105,25 @@ fn sync(
             return Err("服务端未返回强 ETag，无法安全覆盖".into());
         }
     } else {
-        client.get(url)
+        client.get(url.clone())
     };
     let response = request
         .basic_auth(user, Some(token))
         .send()
         .map_err(|_| "WebDAV 连接失败，请检查网络、地址和 TLS 证书")?;
     let status = response.status();
+    match status.as_u16() {
+        301 | 302 | 307 | 308 => {
+            return Err("WebDAV 地址发生跳转，请使用最终文件地址或以 / 结尾的目录".into())
+        }
+        401 | 403 => return Err(format!("WebDAV {status}，请检查用户名、应用密码和目录权限")),
+        404 if upload.is_none() => {
+            return Err("WebDAV 404：未找到快照，请检查地址。首次同步请先上传快照".into())
+        }
+        404 | 409 => return Err("请先在 WebDAV 上创建目标目录并检查路径".into()),
+        405 => return Err("服务器不允许当前操作，请检查 WebDAV 路径和目录末尾的 /".into()),
+        _ => {}
+    }
     if status.as_u16() == 412 {
         return Err("远端已有内容或版本已更新，请重新下载并合并".into());
     }
@@ -125,7 +136,18 @@ fn sync(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let data = if writing {
+    let data = if let Some(sent) = upload {
+        if !etag.starts_with('"') {
+            drop(response);
+            let verified = sync(url.as_str(), user, token, None, "")?;
+            if verified.data.as_ref() != Some(&sent) {
+                return Err("写入后远端内容已改变，请重新下载合并".into());
+            }
+            return Ok(Snapshot {
+                etag: verified.etag,
+                data: None,
+            });
+        }
         None
     } else {
         let mut buf = Zeroizing::new(Vec::new());
@@ -133,7 +155,12 @@ fn sync(
             .take((LIMIT + 49) as u64)
             .read_to_end(&mut buf)
             .map_err(err)?;
-        Some(unseal(secret, &mut buf)?)
+        if buf.starts_with(b"{") {
+            return Err(
+                "该地址包含 JSON，请为 NestTerm 使用独立文件，Termora 本地导出请用导入功能".into(),
+            );
+        }
+        Some(unseal(token, &mut buf).map_err(|_| "请检查快照文件和应用密码是否与上传时一致")?)
     };
     Ok(Snapshot { etag, data })
 }
@@ -150,7 +177,7 @@ pub async fn cloud_sync(
     let token = Zeroizing::new(token);
     let secret = Zeroizing::new(secret);
     tauri::async_runtime::spawn_blocking(move || match service.as_deref() {
-        None | Some("webdav") => sync(&url, &user, &token, &secret, upload, &etag),
+        None | Some("webdav") => sync(&url, &user, &token, upload, &etag),
         Some(name) => snippet(name, &url, &token, &secret, upload, &etag),
     })
     .await
@@ -160,10 +187,10 @@ pub async fn cloud_sync(
 fn webdav_roundtrip() {
     use std::io::{BufRead, BufReader};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/test", listener.local_addr().unwrap());
+    let url = format!("http://{}/test/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let mut blob = vec![];
-        for i in 0..3 {
+        for i in 0..4 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(&stream);
             let mut head = String::new();
@@ -172,7 +199,8 @@ fn webdav_roundtrip() {
             }
             let head = head.to_lowercase();
             assert!(head.contains("authorization: basic "));
-            if i == 1 {
+            assert!(head.contains(" /test/nestterm.bin http"));
+            if i == 1 || i == 2 {
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\n\r\n",
@@ -205,9 +233,9 @@ fn webdav_roundtrip() {
         }
     });
     let secret = "123456";
-    assert!(sync(&url, "demo", "test", "12345", None, "").is_err());
-    let call = |data, tag: &str| sync(&url, "demo", "test", "", data, tag);
-    call(Some("fixture".into()), "").unwrap();
+    assert!(sync(&url, "demo", "", None, "").is_err());
+    let call = |data, tag: &str| sync(&url, "demo", "test", data, tag);
+    assert_eq!(call(Some("fixture".into()), "").unwrap().etag, "\"v1\"");
     let result = call(None, "").unwrap();
     assert_eq!(result.etag, "\"v1\"");
     assert_eq!(result.data.unwrap(), "fixture");

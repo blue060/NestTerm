@@ -125,10 +125,10 @@ async function sync(push: boolean) {
     !url.value ||
     (service.value === "webdav" && !user.value) ||
     !token.value ||
-    ((service.value!=="webdav" || !!secret.value) &&
+    (service.value!=="webdav" &&
      (Array.from(secret.value).length < 6 || secret.value === token.value))
   ) {
-    msg.value = service.value==="webdav" && !secret.value ? "请填写地址、用户名和应用密码" : "请填写完整，并使用至少 6 位的独立同步口令";
+    msg.value = service.value==="webdav" ? "请填写地址、用户名和应用密码" : "请填写完整，并使用至少 6 位的独立同步口令";
     return;
   }
   if (push && !confirm.value) {
@@ -162,7 +162,9 @@ async function sync(push: boolean) {
       if (service.value === "webdav") checkpoint().save(payload);
       baseline.value = payload;
       etag.value = result.etag;
-      msg.value = "已上传加密快照";
+      msg.value = service.value === "webdav" && !result.etag.startsWith('"')
+        ? "已上传。服务未提供强 ETag，无法安全自动覆盖。"
+        : "已上传加密快照";
       return;
     }
     const data = decode(result.data || "");
@@ -283,7 +285,7 @@ function merge() {
         文件。不要同时在多个设备写入。</small
       ><small v-if="service === 'webdav'"
         >仅同步主机地址簿与高亮规则。支持 HTTP 或 HTTPS
-        文件地址。默认用应用密码加密，所有设备需用同一应用密码。更换前请先下载合并并备份。</small
+        文件地址，目录以 / 结尾时使用 NestTerm.bin。首次请上传快照，各设备使用相同应用密码。请勿填写 Termora 的备份文件路径。</small
       >
       <small
         v-if="service === 'webdav' && /^http:/i.test(url)"
@@ -295,14 +297,14 @@ function merge() {
         v-model.trim="url"
         :placeholder="
           service === 'webdav'
-            ? 'https://dav.example.org/termnest.bin'
+            ? 'https://dav.example.org/dav/'
             : '私密片段 ID'
         "
       />
       <div class="tools-row">
         <input
           v-if="service === 'webdav'"
-          v-model="user"
+          v-model.trim="user"
           autocomplete="off"
           placeholder="用户名"
         /><input
@@ -312,10 +314,7 @@ function merge() {
           :placeholder="service === 'webdav' ? '应用密码' : '访问令牌'"
         />
       </div>
-      <details v-if="service==='webdav'"><summary>兼容旧版加密快照{{secret ? ' · 已启用' : ''}}</summary>
-        <input v-model="secret" type="password" autocomplete="off" placeholder="旧版独立口令，留空使用应用密码"/>
-      </details>
-      <input v-else
+      <input v-if="service !== 'webdav'"
         v-model="secret"
         type="password"
         autocomplete="off"

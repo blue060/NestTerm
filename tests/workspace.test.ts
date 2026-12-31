@@ -80,6 +80,12 @@ test("broadcast starts unselected, sends only to checked sessions and closes on 
     root.remove();
   }
 });
+test("reference themes use the same window and terminal base colors", () => {
+  expect(palette("Dracula")).toMatchObject({ background: "#282935", foreground: "#eaeaea" });
+  expect(palette("Termius Dark").background).toBe("#141729");
+  expect(palette("GitHub Light").background).toBe("#f4f4f4");
+});
+
 test("Night Owl follows the reference cursor and ANSI palette", () => {
   expect(palette("Night Owl")).toMatchObject({
     background: "#011627",

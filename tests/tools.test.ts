@@ -343,6 +343,8 @@ test("WebDAV 默认只需应用密码，未填写独立口令也能下载",async
   try{
     invoke.mockResolvedValueOnce({etag:'"fixture"',data:JSON.stringify({version:1,hosts:[],rules:[]})});
     const input=root.querySelectorAll("input");
+    expect(input).toHaveLength(3);
+    expect(root.textContent).not.toContain("兼容旧版加密快照");
     ["https://example.test/backup","demo","demo-app-password"].forEach((v,i)=>{
       input[i].value=v;
       input[i].dispatchEvent(new Event("input"));
