@@ -13,6 +13,21 @@ struct Entry {
     username: String,
     port: u16,
     protocol: String,
+    authentication: Option<Authentication>,
+}
+
+#[derive(Deserialize)]
+struct Authentication {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    password: String,
+}
+impl Drop for Authentication {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
 }
 
 #[derive(Deserialize)]
@@ -22,6 +37,8 @@ struct Export {
 
 #[derive(Serialize)]
 pub struct Imported {
+    #[serde(skip)]
+    password: Option<Zeroizing<String>>,
     name: String,
     host: String,
     user: String,
@@ -33,7 +50,13 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
     let text = text.trim_start_matches('\u{feff}').trim();
     let mut items = Vec::new();
     let mut skipped = 0;
-    let mut add = |name: &str, host: &str, user: &str, port: u16, group: String, protocol: &str| {
+    let mut add = |name: &str,
+                   host: &str,
+                   user: &str,
+                   port: u16,
+                   group: String,
+                   protocol: &str,
+                   auth: Option<&Authentication>| {
         if !protocol.eq_ignore_ascii_case("ssh")
             || host.trim().is_empty()
             || user.trim().is_empty()
@@ -42,6 +65,9 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
             skipped += 1;
         } else {
             items.push(Imported {
+                password: auth
+                    .filter(|a| a.kind == "Password" && !a.password.is_empty())
+                    .map(|a| Zeroizing::new(a.password.clone())),
                 name: if name.trim().is_empty() {
                     host.trim()
                 } else {
@@ -114,6 +140,7 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
                 row.port,
                 path.join("/"),
                 &row.protocol,
+                row.authentication.as_ref(),
             );
         }
     } else {
@@ -140,6 +167,7 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
                 port,
                 record[0].to_owned(),
                 &record[5],
+                None,
             );
         }
     }
@@ -147,6 +175,59 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
         return Err("单次最多导入 1000 台主机".into());
     }
     Ok((items, skipped))
+}
+
+#[tauri::command]
+pub async fn import_passwords(
+    text: String,
+    password: String,
+    targets: Vec<Profile>,
+) -> Result<(Vec<String>, usize)> {
+    let text = Zeroizing::new(text);
+    let password = Zeroizing::new(password);
+    if text.len() > 8 * 1024 * 1024 || targets.len() > 1000 {
+        return Err("导入内容过大".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (rows, _) = parse(&text, &password)?;
+        let mut saved = Vec::new();
+        let mut failed = 0;
+        for target in targets {
+            let Some(secret) = rows
+                .iter()
+                .find(|row| {
+                    row.host == target.host
+                        && row.user == target.user
+                        && row.port == target.port
+                        && row.password.is_some()
+                })
+                .and_then(|row| row.password.as_ref())
+            else {
+                continue;
+            };
+            if target.stage_import(secret).is_ok() {
+                saved.push(target.id)
+            } else {
+                failed += 1
+            }
+        }
+        Ok((saved, failed))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub async fn export_addresses(data: String) -> Result<bool> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_file_name("NestTerm.json")
+        .save_file()
+        .await
+    else {
+        return Ok(false);
+    };
+    file.write(data.as_bytes()).await.map_err(err)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -171,8 +252,9 @@ fn encrypted_export() {
 
 #[test]
 fn groups_and_csv() {
-    let data = r#"{"hosts":[{"name":"子","protocol":"Folder","id":"2","parentId":"1"},{"protocol":"SSH","parentId":"2","host":"localhost","port":22,"username":"demo","authentication":{"password":"test-only"}},{"name":"组","protocol":"Folder","id":"1"},{"protocol":"Local"}]}"#;
+    let data = r#"{"hosts":[{"name":"子","protocol":"Folder","id":"2","parentId":"1"},{"protocol":"SSH","parentId":"2","host":"localhost","port":22,"username":"demo","authentication":{"type":"Password","password":"test-only"}},{"name":"组","protocol":"Folder","id":"1"},{"protocol":"Local"}]}"#;
     let (hosts, skipped) = parse(data, "").unwrap();
+    assert_eq!(hosts[0].password.as_ref().unwrap().as_str(), "test-only");
     assert_eq!(hosts[0].group, "组/子");
     assert_eq!(skipped, 1);
     assert!(!serde_json::to_string(&hosts).unwrap().contains("test-only"));

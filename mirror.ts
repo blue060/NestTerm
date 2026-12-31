@@ -7,7 +7,7 @@ export type Address = {
   group: string;
 };
 export type Snapshot = { version: 1; hosts: Address[]; rules: Rule[] };
-export const addressId = (h: Address) =>
+export const addressId = (h: Pick<Address, "host" | "port" | "user">) =>
   JSON.stringify([h.host, h.port, h.user]);
 const ruleId = (r: Rule) => JSON.stringify([r.text, r.caseSensitive, r.regex]);
 const same = (a: unknown, b: unknown) =>

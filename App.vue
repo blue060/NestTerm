@@ -1749,7 +1749,8 @@ function move(n: number) {
   }
 }
 const resumeDefault = ref(localStorage.resumeDefault === "true"),
-  syncData = ref(""),
+  migrationPicker = ref<HTMLInputElement>(),
+  withPasswords = ref(false),
   syncMsg = ref("");
 watch(resumeDefault, (v) => (localStorage.resumeDefault = String(v)));
 function addresses() {
@@ -1792,6 +1793,9 @@ const migrationPassword = ref("");
 const importing = ref(false);
 function chooseMigration(event: Event) {
   migrationFile.value = (event.target as HTMLInputElement).files?.[0];
+  (event.target as HTMLInputElement).value = "";
+  withPasswords.value = false;
+  migrationPassword.value = "";
   syncMsg.value = "";
 }
 async function importTermora() {
@@ -1800,13 +1804,29 @@ async function importTermora() {
   importing.value = true;
   try {
     if (file.size > 8 * 1024 * 1024) throw Error("文件超过 8 MiB");
-    const [items, skipped] = await invoke<[unknown[], number]>("import_termora", {
-      text: await file.text(), password: migrationPassword.value.trim(),
-    });
+    const text = (await file.text()).trim();
+    const password = migrationPassword.value.trim();
+    const [items, skipped]: [Address[], number] = text.startsWith("[")
+      ? [JSON.parse(text), 0]
+      : await invoke("import_termora", { text, password });
     const before = hosts.value.length;
     mergeHosts(items);
     syncMsg.value += "，重复 " + (items.length - hosts.value.length + before) +
       " 台，非 SSH 或信息不全 " + skipped + " 台";
+    if (withPasswords.value && text.startsWith("{")) {
+      const keys = new Set(items.map(addressId));
+      const targets = hosts.value.filter(h => keys.has(addressId(h)) && !h.stored &&
+        !h.keyPath && !h.interactive && h.protocol === "SSH").map(h => direct(h));
+      if (targets.length) {
+        const [saved, failed] = await invoke<[string[], number]>("import_passwords", { text, password, targets });
+        const ids = new Set(saved);
+        for (const host of hosts.value) {
+          if (ids.has(host.id) && targets.some(t => t.id === host.id && addressId(t) === addressId(host))) host.stored = true;
+        }
+        syncMsg.value += "，保存密码 " + saved.length + " 个" + (failed ? "，保存失败 " + failed + " 个，请检查系统凭据权限" : "");
+      }
+    }
+    migrationFile.value = undefined;
   } catch (error) {
     syncMsg.value = String(error);
   } finally {
@@ -1819,15 +1839,12 @@ watch([section, settings], () => {
   migrationPassword.value = "";
   syncMsg.value = "";
 });
-function exportList() {
-  syncData.value = JSON.stringify(addresses(), null, 2);
-  syncMsg.value = "已生成地址簿，可复制到另一台设备";
-}
-function importList() {
+async function exportList() {
   try {
-    mergeHosts(JSON.parse(syncData.value));
-  } catch {
-    syncMsg.value = "地址簿格式有误，未导入";
+    const saved = await invoke<boolean>("export_addresses", { data: JSON.stringify(addresses(), null, 2) });
+    syncMsg.value = saved ? "已导出地址簿，不包含密码或私钥" : "";
+  } catch (error) {
+    syncMsg.value = String(error);
   }
 }
 function mergeHosts(list: unknown[]) {
@@ -2061,16 +2078,7 @@ function mergeHosts(list: unknown[]) {
           >
             <Star v-if="h.favorite" class="gold" fill="currentColor" /><Cable
               v-else-if="h.jumpId"
-            /><span
-              v-else
-              class="host-avatar"
-              :style="{
-                color: ['var(--accent)', 'var(--mint)', 'var(--gold)'][
-                  h.name.charCodeAt(0) % 3
-                ],
-              }"
-              >{{ Array.from(h.name)[0]?.toUpperCase() }}</span
-            ><span
+            /><SquareTerminal v-else class="host-symbol" /><span
               >{{ h.name
               }}<sub
                 >{{ h.protocol === "串口" ? h.device : h.user + "@" + h.host
@@ -2643,33 +2651,24 @@ function mergeHosts(list: unknown[]) {
           >
         </section>
         <section v-else-if="section === '同步'">
-          <b>从 Termora 导入</b>
-          <small>选择 Termora「设置 → 同步 → 导出」的 JSON 或六列 CSV。只导入 SSH 主机和分组，跳过重复项。不会导入密码、私钥或自动执行命令。</small>
-          <input type="file" accept=".json,.csv" aria-label="Termora 导出文件" :disabled="importing" @change="chooseMigration" />
-          <input v-if="migrationFile" v-model="migrationPassword" type="password" autocomplete="off"
-            :disabled="importing" placeholder="导出密码（未加密请留空）" />
-          <button type="button" :disabled="!migrationFile || importing" @click="importTermora">
-            {{ importing ? "正在读取…" : "导入 Termora 主机" }}
-          </button>
-          <small v-if="migrationFile" role="status">{{ syncMsg }}</small>
-          <Cloud
-            :reconcile="syncAddresses"
-            :addresses="addresses"
-            :merge="mergeHosts"
-          />
-          <b>手动同步地址簿</b
-          ><small
-            >仅含名称、地址、端口、用户名和分组。已有连接将跳过。请仅导入可信数据。</small
-          ><textarea
-            v-model="syncData"
-            rows="9"
-            placeholder="粘贴 NestTerm 地址簿"
-          />
-          <div class="host-options">
-            <button type="button" @click="exportList">生成地址簿</button
-            ><button type="button" @click="importList">导入</button>
-          </div>
-          <small v-if="!migrationFile" role="status">{{ syncMsg }}</small>
+          <Cloud :reconcile="syncAddresses" :addresses="addresses" :merge="mergeHosts">
+            <button type="button" @click="exportList"><ArrowRight />导出</button>
+            <button type="button" :disabled="importing" @click="migrationPicker?.click()"><FolderOpen />导入</button>
+          </Cloud>
+          <input ref="migrationPicker" hidden type="file" accept=".json,.csv" aria-label="导入地址簿" @change="chooseMigration" />
+          <template v-if="migrationFile">
+            <b>{{ migrationFile.name }}</b>
+            <input v-model="migrationPassword" type="password" autocomplete="off" :disabled="importing"
+              placeholder="Termora 导出密码（未加密请留空）" @keydown.enter.prevent="importTermora" />
+            <label class="choice"><input type="checkbox" v-model="withPasswords" :disabled="importing" />
+              同时将 SSH 密码保存到{{ vaultName }}</label>
+            <small>仅导入可信文件。已有密码不会覆盖，不导入私钥或主机指纹。</small>
+            <div class="tools-row">
+              <button type="button" :disabled="importing" @click="migrationFile=undefined; migrationPassword=''">取消</button>
+              <button type="button" class="primary" :disabled="importing" @click="importTermora">{{ importing ? "正在导入…" : "确认导入" }}</button>
+            </div>
+          </template>
+          <small v-if="syncMsg" role="status">{{ syncMsg }}</small>
         </section>
         <section v-else-if="section === '安全'">
           <b>主机指纹与{{vaultName}}</b>

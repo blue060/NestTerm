@@ -3,7 +3,7 @@ import { automatic, startSync, stopSync, syncStatus } from "./sync";
 import { decode, combine, type Snapshot } from "./mirror";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { CloudDownload, CloudUpload } from "lucide-vue-next";
+import { CloudDownload, CloudUpload, RefreshCw } from "lucide-vue-next";
 import { rules, validateRules, applyRules, type Rule } from "./rules";
 const props = defineProps<{
   addresses: () => unknown[];
@@ -14,7 +14,7 @@ const deletes = ref(false),
   baseline = ref("");
 const service = ref("webdav");
 const url = ref<string>(localStorage.webdavUrl || ""),
-  user = ref(""),
+  user = ref(localStorage.webdavUser || ""),
   token = ref(""),
   secret = ref(""),
   msg = ref(""),
@@ -24,6 +24,7 @@ const url = ref<string>(localStorage.webdavUrl || ""),
 const preview = ref<{ hosts: unknown[]; rules: Rule[]; etag: string }>();
 watch(service, () => {
   url.value = service.value === "webdav" ? localStorage.webdavUrl || "" : "";
+  user.value = service.value === "webdav" ? localStorage.webdavUser || "" : "";
   token.value = "";
   secret.value = "";
   etag.value = "";
@@ -119,8 +120,15 @@ const review = computed(() => {
       (!deletes.value && !!(here.length || there.length)),
   };
 });
-async function sync(push: boolean) {
+const oneClick = ref(false);
+const lastSync = ref(localStorage.lastWebdavSync || "");
+function completed() {
+  lastSync.value = new Date().toLocaleString();
+  localStorage.lastWebdavSync = lastSync.value;
+}
+async function sync(push: boolean, single = false) {
   if (busy.value) return;
+  oneClick.value = single;
   if (
     !url.value ||
     (service.value === "webdav" && !user.value) ||
@@ -131,7 +139,7 @@ async function sync(push: boolean) {
     msg.value = service.value==="webdav" ? "请填写地址、用户名和应用密码" : "请填写完整，并使用至少 6 位的独立同步口令";
     return;
   }
-  if (push && !confirm.value) {
+  if (push && !single && !confirm.value) {
     confirm.value = true;
     msg.value = "将用本机地址簿和规则写入云端，确认后继续";
     return;
@@ -156,15 +164,29 @@ async function sync(push: boolean) {
         etag: etag.value,
         upload: push ? payload : null,
       },
-    );
-    if (service.value === "webdav") localStorage.webdavUrl = url.value;
+    ).catch(error => {
+      if (single && !push && service.value === "webdav" && String(error).startsWith("WebDAV 404：")) {
+        return { data: null, etag: "" };
+      }
+      throw error;
+    });
+    if (service.value === "webdav") {
+      localStorage.webdavUrl = url.value;
+      localStorage.webdavUser = user.value;
+    }
+    if (single && !push && result.data === null) {
+      etag.value = "";
+      busy.value = false;
+      return await sync(true, true);
+    }
     if (push) {
+      if (single) completed();
       if (service.value === "webdav") checkpoint().save(payload);
       baseline.value = payload;
       etag.value = result.etag;
       msg.value = service.value === "webdav" && !result.etag.startsWith('"')
         ? "已上传。服务未提供强 ETag，无法安全自动覆盖。"
-        : "已上传加密快照";
+        : single ? "同步完成" : "已上传加密快照";
       return;
     }
     const data = decode(result.data || "");
@@ -190,6 +212,10 @@ async function sync(push: boolean) {
       rules: validateRules(data.rules),
       etag: result.etag,
     };
+    if (single && review.value && !review.value.blocked) {
+      busy.value = false;
+      await finishSync();
+    }
   } catch (e) {
     msg.value = String(e);
   } finally {
@@ -221,6 +247,22 @@ function autoUpload() {
     },
   );
   token.value = secret.value = "";
+}
+async function finishSync() {
+  const plan = review.value;
+  const remote = preview.value;
+  if (!plan || !remote || plan.blocked) return;
+  const changed = JSON.stringify(plan.next) !== JSON.stringify({ version: 1, hosts: remote.hosts, rules: remote.rules });
+  merge();
+  if (preview.value) return;
+  if (!changed) {
+    completed();
+    msg.value = "同步完成";
+  } else if (!/^"[^"]+"$/.test(remote.etag)) {
+    msg.value = "已合并到本机。服务器缺少强 ETag，为避免覆盖其他设备的修改，未写入云端。";
+  } else {
+    await sync(true, true);
+  }
 }
 function merge() {
   const p = preview.value;
@@ -264,7 +306,7 @@ function merge() {
 </script>
 <template>
   <fieldset class="cloud" :disabled="busy">
-    <b>加密云同步</b>
+    <b>同步设置</b>
     <div v-if="automatic || syncStatus">
       <small>{{ syncStatus }}</small><button
         v-if="automatic"
@@ -274,7 +316,8 @@ function merge() {
         停止并清除口令
       </button>
     </div>
-    <template v-if="!automatic">
+    <div v-if="automatic" class="tools-row sync-actions"><slot /></div>
+    <template v-else>
       <select v-model="service" aria-label="同步服务">
         <option value="webdav">WebDAV</option>
         <option value="github">GitHub Gist</option>
@@ -283,9 +326,6 @@ function merge() {
       ><small v-if="service !== 'webdav'"
         >填写已有非公开片段的 ID。只更新 termnest.enc
         文件。不要同时在多个设备写入。</small
-      ><small v-if="service === 'webdav'"
-        >仅同步主机地址簿与高亮规则。支持 HTTP 或 HTTPS
-        文件地址，目录以 / 结尾时使用 NestTerm.bin。首次请上传快照，各设备使用相同应用密码。请勿填写 Termora 的备份文件路径。</small
       >
       <small
         v-if="service === 'webdav' && /^http:/i.test(url)"
@@ -320,13 +360,24 @@ function merge() {
         autocomplete="off"
         placeholder="独立的同步口令，至少 6 位"
       />
-      <div class="tools-row">
+      <div class="tools-row sync-actions">
+        <button v-if="service === 'webdav'" type="button" :disabled="!!preview" @click="sync(false,true)">
+          <RefreshCw />同步
+        </button>
+        <slot />
+      </div>
+      <small v-if="lastSync && service === 'webdav'">上次同步时间：{{ lastSync }}</small>
+      <details :open="service !== 'webdav'">
+        <summary>高级选项</summary>
+        <small>同步主机地址簿和高亮规则，不含密码。目录以 / 结尾时使用 NestTerm.bin。请勿与 Termora 共用文件。</small>
+        <div class="tools-row">
         <button type="button" @click="sync(false)">
           <CloudDownload />下载预览</button
         ><button type="button" :disabled="!!preview" @click="sync(true)">
           <CloudUpload />{{ confirm ? "确认写入" : "上传快照" }}
         </button>
-      </div>
+        </div>
+      </details>
       <div v-if="preview">
         {{ preview.hosts.length }} 台主机 · {{ preview.rules.length }} 条规则
         <template v-if="review">
@@ -358,19 +409,19 @@ function merge() {
             ><input type="checkbox" v-model="deletes" />允许上述删除</label
           >
         </template>
-        <button type="button" :disabled="review?.blocked" @click="merge">
-          合并到本机</button
+        <button type="button" :disabled="review?.blocked" @click="oneClick ? finishSync() : merge()">
+          {{ oneClick ? "确认同步" : "合并到本机" }}</button
         ><button type="button" @click="preview = undefined">取消</button>
       </div>
       <small>{{
         busy
           ? "正在同步…"
           : msg ||
-            "已有远端文件时请先下载合并。本机保留上次地址簿与规则用于对账，离开此页清除口令。"
+            "同步主机和高亮规则。导入支持 NestTerm JSON、Termora JSON 和 CSV。"
       }}</small>
-      <template
+      <details
         v-if="service === 'webdav' && etag.startsWith('&quot;') && !preview"
-        ><small
+        ><summary>自动同步</summary><small
           >每分钟拉取，本地变更后先检查再写入。仅本次运行保留口令。冲突、缺少版本或受保护主机删除会暂停。</small
         ><label class="choice"
           ><input
@@ -379,7 +430,7 @@ function merge() {
           />允许双向删除本次基线中的地址与规则</label
         ><button type="button" @click="autoUpload">
           本次运行开启双向同步
-        </button></template
+        </button></details
       >
     </template>
   </fieldset>

@@ -1677,27 +1677,14 @@ nav .actions button:hover {
   font-weight: 560;
   letter-spacing: 0;
 }
-.tree-body .host-avatar {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  display: inline-grid;
-  place-items: center;
-  font: 600 11px/1 var(--ui-font);
-  background: color-mix(in srgb, currentColor 13%, transparent);
-  border-radius: 5px;
-}
-.row.current .host-avatar {
-  color: white !important;
+.tree-body .row button:first-child .host-symbol {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+  stroke-width: 1.5;
 }
 .tree-body.details .row button:first-child {
   gap: 9px;
-}
-.tree-body.details .host-avatar {
-  width: 26px;
-  height: 26px;
-  font-size: 13px;
-  border-radius: 8px;
 }
 .tree-body .row:not(:hover):not(:focus-within) button + button {
   position: absolute;
@@ -1985,14 +1972,6 @@ body,
   color: var(--ink);
   font-weight: 550;
 }
-.tree-body .host-avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-}
-.tree-body .row.current .host-avatar {
-  background: #ffffff27;
-}
 .session-tab.on {
   box-shadow: inset 0 -2px var(--accent);
 }
@@ -2061,7 +2040,23 @@ article .welcome{width:min(560px,88%);padding:clamp(20px,5vh,56px) 0 8vh}
 .welcome .recent>button :is(span,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;min-width:0}
 .welcome .recent>button small{text-align:right;font:inherit;font-size:12px}
 .welcome .recent>button:hover{background:var(--tint)}
-.tree-body .row button:first-child .host-avatar{display:inline-grid;place-items:center}
+:root:is([data-theme="GitHub Dark"],[data-theme="Octocat Dark"]) {
+  --panel: var(--base);
+  --elev: var(--base);
+  --ink: #e6edf3;
+  --muted: #abb4bf;
+  --line: #3c4045;
+  --soft: #1d2024;
+}
+:root[data-scheme="dark"] :is(.home-tree button, .tree-body .row:not(.current) button:first-child, .tree-body .group) {
+  color: color-mix(in srgb, var(--ink) 45%, white);
+  font-weight: var(--ui-weight);
+}
+.home-tree button:focus-visible { background: var(--button); color: white !important }
+.preferences .cloud .sync-actions { display:flex; gap:6px; flex-wrap:wrap }
+.preferences .cloud .sync-actions button { min-width:74px; justify-content:center; gap:6px }
+.preferences .cloud summary { cursor:pointer; color:var(--muted); font-size:12px }
+.preferences input[hidden] { display:none }
 .wall-thumb{background-color:var(--base);background-image:var(--scene,none);background-size:cover;background-position:center}
 .home-browser {
   align-self: start;
@@ -2084,7 +2079,7 @@ article .welcome{width:min(560px,88%);padding:clamp(20px,5vh,56px) 0 8vh}
   padding:0 7px;
   border:1px solid var(--line);
   border-radius:3px;
-  background:color-mix(in srgb,var(--ink) 6%,transparent);
+  background:color-mix(in srgb,var(--ink) 6%,var(--base));
 }
 .home-search input:focus {outline:1px solid var(--accent);outline-offset:-1px}
 .home-search button {width:28px;height:28px;justify-content:center;padding:0}

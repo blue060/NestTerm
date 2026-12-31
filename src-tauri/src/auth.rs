@@ -54,11 +54,40 @@ impl Profile {
         }
         Entry::new("dev.termnest.client", &format!("{:x}", hash.finalize())).map_err(err)
     }
-    fn forget(&self) -> Result<()> {
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!("钥匙串删除失败 {e}")),
+    fn imported_entry(&self) -> Result<Entry> {
+        let mut target = self.clone();
+        target.pin = "pending-import".into();
+        target.entry()
+    }
+    pub fn stage_import(&self, password: &str) -> Result<()> {
+        if !self.key_path.is_empty() || password.is_empty() {
+            return Err("仅支持密码认证".into());
         }
+        let entry = if self.pin.is_empty() {
+            self.imported_entry()?
+        } else {
+            self.entry()?
+        };
+        match entry.get_password() {
+            Err(keyring::Error::NoEntry) => entry.set_password(password).map_err(err),
+            Ok(existing) => {
+                if Zeroizing::new(existing).as_str() == password {
+                    Ok(())
+                } else {
+                    Err("已有凭据，未覆盖".into())
+                }
+            }
+            _ => Err("凭据已存在或系统拒绝访问".into()),
+        }
+    }
+    fn forget(&self) -> Result<()> {
+        for entry in [self.entry()?, self.imported_entry()?] {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => (),
+                Err(e) => return Err(format!("钥匙串删除失败 {e}")),
+            }
+        }
+        Ok(())
     }
     pub fn login(&self, source: Source, password: Zeroizing<String>) -> Result<ssh2::Session> {
         let connection = routed(
@@ -78,11 +107,19 @@ impl Profile {
         if fp != self.pin {
             return Err("主机指纹已改变，已阻止认证".into());
         }
+        let mut promote = false;
         if matches!(source, Source::Stored) {
+            let saved = match self.entry()?.get_password() {
+                Err(keyring::Error::NoEntry)
+                    if self.key_path.is_empty() && !self.pin.is_empty() =>
+                {
+                    promote = true;
+                    self.imported_entry()?.get_password()
+                }
+                result => result,
+            };
             password = Zeroizing::new(
-                self.entry()?
-                    .get_password()
-                    .map_err(|e| format!("无法读取系统钥匙串，请重新输入凭据 {e}"))?,
+                saved.map_err(|e| format!("无法读取系统钥匙串，请重新输入凭据 {e}"))?,
             );
         }
         if self.key_path.is_empty() {
@@ -109,13 +146,16 @@ impl Profile {
         if !session.authenticated() {
             return Err("认证失败".into());
         }
-        if matches!(source, Source::Save) {
+        if matches!(source, Source::Save) || promote {
             if password.is_empty() {
                 return Err("无口令私钥无需保存口令".into());
             }
             self.entry()?
                 .set_password(&password)
                 .map_err(|e| format!("系统钥匙串保存失败，可改为仅本次使用 {e}"))?;
+            if promote {
+                self.imported_entry()?.delete_credential().map_err(err)?;
+            }
         }
         Ok(session)
     }
@@ -210,6 +250,20 @@ fn isolated_credentials() {
             }
         }
         let cleanup = Cleanup(&p);
+        if p.key_path.is_empty() {
+            let pending = Profile {
+                pin: String::new(),
+                ..p.clone()
+            };
+            pending.stage_import(&secret()).unwrap();
+            assert!(pending.stage_import("wrong").is_err());
+            p.login(Source::Stored, empty()).unwrap();
+            assert!(matches!(
+                p.imported_entry().unwrap().get_password(),
+                Err(keyring::Error::NoEntry)
+            ));
+            p.forget().unwrap();
+        }
         let changed = Profile {
             pin: "unexpected".into(),
             ..p.clone()

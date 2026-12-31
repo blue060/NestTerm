@@ -210,6 +210,8 @@ fn main() {
             challenge::answer,
             cloud::cloud_sync,
             migration::import_termora,
+            migration::import_passwords,
+            migration::export_addresses,
             vault::credential_backend,
             vnc::vnc_open,
             vnc::vnc_io,

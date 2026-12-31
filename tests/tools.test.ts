@@ -336,6 +336,40 @@ test("WebDAV restart reconciles another device's deletion and resolves concurren
   app.unmount();
 });
 
+test.each(["create", "merge", "denied"])("one-click WebDAV %s", async scenario => {
+  const root = document.createElement("div");
+  const local = decode(snap("local")).hosts;
+  const app = createApp(Cloud, {
+    addresses: () => local,
+    merge: vi.fn(),
+    reconcile: (rows: typeof local) => local.splice(0, local.length, ...rows),
+  });
+  app.mount(root);
+  try {
+    invoke.mockReset().mockImplementation(async (_, args) => {
+      if (args.upload) return { etag: '"new"' };
+      if (scenario === "denied") throw "WebDAV 403";
+      if (scenario === "create") throw "WebDAV 404：未找到快照";
+      return { data: snap("remote"), etag: '"old"' };
+    });
+    root.querySelectorAll("input").forEach((field, index) => {
+      field.value = ["https://dav.example.test/", "demo", "only-test"][index];
+      field.dispatchEvent(new Event("input"));
+    });
+    await nextTick();
+    root.querySelector<HTMLButtonElement>(".sync-actions button")!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain(scenario === "denied" ? "403" : "同步完成"));
+    expect(invoke).toHaveBeenCalledTimes(scenario === "denied" ? 1 : 2);
+    if (scenario !== "denied") {
+      const args = invoke.mock.calls[1][1];
+      expect(args.etag).toBe(scenario === "create" ? "" : '"old"');
+      expect(decode(args.upload).hosts).toHaveLength(scenario === "create" ? 1 : 2);
+    }
+  } finally {
+    app.unmount();
+  }
+});
+
 test("WebDAV 默认只需应用密码，未填写独立口令也能下载",async()=>{
   const root=document.createElement("div");
   const app=createApp(Cloud,{addresses:()=>[],merge:vi.fn()});
