@@ -1,0 +1,134 @@
+[
+  {
+    "stopped": 1,
+    "obscured": false,
+    "localAccess": 0,
+    "edits": 1,
+    "dispatch": 2,
+    "resumed": true,
+    "bytes": 25165824,
+    "acks": 2053,
+    "keys": 16384,
+    "inputCalls": 1024,
+    "drag": 96000,
+    "reads": 0,
+    "hoverIPC": 0,
+    "resizeCalls": 0,
+    "worst": "tabs-62",
+    "phases": {
+      "tabs": [
+        318,
+        28,
+        38
+      ],
+      "split": [
+        102,
+        30,
+        33
+      ],
+      "files": [
+        10,
+        38,
+        38
+      ],
+      "drag": [
+        192,
+        20,
+        22
+      ]
+    },
+    "maxTickGap": 38,
+    "elapsed": 13279,
+    "settled": true,
+    "recordedAndReplayed": true,
+    "highlights": 3
+  },
+  {
+    "stopped": 1,
+    "obscured": false,
+    "localAccess": 0,
+    "edits": 1,
+    "dispatch": 2,
+    "resumed": true,
+    "bytes": 25165824,
+    "acks": 2053,
+    "keys": 16384,
+    "inputCalls": 1024,
+    "drag": 96000,
+    "reads": 0,
+    "hoverIPC": 0,
+    "resizeCalls": 0,
+    "worst": "files-511",
+    "phases": {
+      "tabs": [
+        320,
+        28,
+        35
+      ],
+      "split": [
+        104,
+        28,
+        31
+      ],
+      "files": [
+        9,
+        40,
+        40
+      ],
+      "drag": [
+        194,
+        21,
+        23
+      ]
+    },
+    "maxTickGap": 40,
+    "elapsed": 13229,
+    "settled": true,
+    "recordedAndReplayed": true,
+    "highlights": 3
+  },
+  {
+    "stopped": 1,
+    "obscured": false,
+    "localAccess": 0,
+    "edits": 1,
+    "dispatch": 2,
+    "resumed": true,
+    "bytes": 25165824,
+    "acks": 2053,
+    "keys": 16384,
+    "inputCalls": 1024,
+    "drag": 96000,
+    "reads": 0,
+    "hoverIPC": 0,
+    "resizeCalls": 0,
+    "worst": "tabs-206",
+    "phases": {
+      "tabs": [
+        317,
+        28,
+        36
+      ],
+      "split": [
+        107,
+        29,
+        30
+      ],
+      "files": [
+        10,
+        28,
+        28
+      ],
+      "drag": [
+        193,
+        21,
+        30
+      ]
+    },
+    "maxTickGap": 36,
+    "elapsed": 13214,
+    "settled": true,
+    "recordedAndReplayed": true,
+    "highlights": 3
+  }
+]

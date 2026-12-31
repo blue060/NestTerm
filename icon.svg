@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+ <title>NestTerm</title>
+ <rect x="36" y="50" width="440" height="430" rx="108" fill="#132f44"/>
+ <rect x="55" y="37" width="402" height="399" rx="96" fill="#041827" stroke="#82acff" stroke-width="18"/>
+ <path d="m155 171 66 66-66 66m116 0h88" fill="none" stroke="#82acff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,9 @@
+{
+  "identifier": "window-drag",
+  "windows": ["main"],
+  "permissions": [
+    "core:app:allow-set-app-theme",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

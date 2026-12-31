@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [
+      {
+        "title": "NestTerm",
+        "center": true,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 840,
+        "minHeight": 560,
+        "dragDropEnabled": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 16, "y": 16 }
+      }
+    ]
+  }
+}

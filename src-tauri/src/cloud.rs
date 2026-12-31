@@ -1,0 +1,380 @@
+use super::*;
+use reqwest::{
+    blocking::Client,
+    header::{ETAG, IF_MATCH, IF_NONE_MATCH},
+    redirect::Policy,
+    Url,
+};
+use ring::{
+    aead::*,
+    pbkdf2,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::num::NonZeroU32;
+
+const MAGIC: &[u8] = b"TN01";
+const LIMIT: usize = 2 * 1024 * 1024;
+fn key(secret: &str, salt: &[u8]) -> Result<LessSafeKey> {
+    let mut raw = Zeroizing::new([0u8; 32]);
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        NonZeroU32::new(600_000).unwrap(),
+        salt,
+        secret.as_bytes(),
+        &mut *raw,
+    );
+    Ok(LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, &*raw).map_err(err)?,
+    ))
+}
+fn seal(secret: &str, data: &str) -> Result<Vec<u8>> {
+    if data.len() > LIMIT {
+        return Err("同步数据超过 2 MiB".into());
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    let rng = SystemRandom::new();
+    rng.fill(&mut salt).map_err(err)?;
+    rng.fill(&mut nonce).map_err(err)?;
+    let mut content = data.as_bytes().to_vec();
+    key(secret, &salt)?
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(MAGIC),
+            &mut content,
+        )
+        .map_err(err)?;
+    Ok([MAGIC, &salt, &nonce, &content].concat())
+}
+fn unseal(secret: &str, data: &mut [u8]) -> Result<String> {
+    if data.len() < 48 || data.len() > LIMIT + 48 || !data.starts_with(MAGIC) {
+        return Err("云端文件格式或大小不正确".into());
+    }
+    let (header, body) = data.split_at_mut(32);
+    let text = key(secret, &header[4..20])?
+        .open_in_place(
+            Nonce::try_assume_unique_for_key(&header[20..]).map_err(err)?,
+            Aad::from(MAGIC),
+            body,
+        )
+        .map_err(|_| "同步口令错误或文件已损坏")?;
+    String::from_utf8(text.to_vec()).map_err(err)
+}
+#[derive(serde::Serialize)]
+pub struct Snapshot {
+    data: Option<String>,
+    etag: String,
+}
+fn sync(
+    url: &str,
+    user: &str,
+    token: &str,
+    secret: &str,
+    upload: Option<String>,
+    etag: &str,
+) -> Result<Snapshot> {
+    if token.is_empty() || (!secret.is_empty() && (secret.chars().count() < 6 || secret == token)) {
+        return Err("同步口令至少 6 位".into());
+    }
+    let secret = if secret.is_empty() { token } else { secret };
+    let url = Url::parse(url).map_err(|_| "请输入 HTTP(S) 文件地址")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path().ends_with('/')
+    {
+        return Err("请使用不带凭据、参数和片段的 HTTP(S) 文件地址".into());
+    }
+    let client = Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(err)?;
+    let writing = upload.is_some();
+    let request = if let Some(data) = upload {
+        let put = client
+            .put(url)
+            .body(seal(secret, &data)?)
+            .header("Content-Type", "application/octet-stream");
+        if etag.is_empty() {
+            put.header(IF_NONE_MATCH, "*")
+        } else if etag.starts_with('"') && etag.ends_with('"') && !etag.contains(',') {
+            put.header(IF_MATCH, etag)
+        } else {
+            return Err("服务端未返回强 ETag，无法安全覆盖".into());
+        }
+    } else {
+        client.get(url)
+    };
+    let response = request
+        .basic_auth(user, Some(token))
+        .send()
+        .map_err(|_| "WebDAV 连接失败，请检查网络、地址和 TLS 证书")?;
+    let status = response.status();
+    if status.as_u16() == 412 {
+        return Err("远端已有内容或版本已更新，请重新下载并合并".into());
+    }
+    if !status.is_success() {
+        return Err(format!("WebDAV 返回 {status}"));
+    }
+    let etag = response
+        .headers()
+        .get(ETAG)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let data = if writing {
+        None
+    } else {
+        let mut buf = Zeroizing::new(Vec::new());
+        response
+            .take((LIMIT + 49) as u64)
+            .read_to_end(&mut buf)
+            .map_err(err)?;
+        Some(unseal(secret, &mut buf)?)
+    };
+    Ok(Snapshot { etag, data })
+}
+#[tauri::command]
+pub async fn cloud_sync(
+    service: Option<String>,
+    url: String,
+    user: String,
+    token: String,
+    secret: String,
+    upload: Option<String>,
+    etag: String,
+) -> Result<Snapshot> {
+    let token = Zeroizing::new(token);
+    let secret = Zeroizing::new(secret);
+    tauri::async_runtime::spawn_blocking(move || match service.as_deref() {
+        None | Some("webdav") => sync(&url, &user, &token, &secret, upload, &etag),
+        Some(name) => snippet(name, &url, &token, &secret, upload, &etag),
+    })
+    .await
+    .map_err(err)?
+}
+#[test]
+fn webdav_roundtrip() {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/test", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut blob = vec![];
+        for i in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0)
+            }
+            let head = head.to_lowercase();
+            assert!(head.contains("authorization: basic "));
+            if i == 1 {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\n\r\n",
+                    blob.len()
+                )
+                .unwrap();
+                stream.write_all(&blob).unwrap()
+            } else {
+                let size: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                blob.resize(size, 0);
+                reader.read_exact(&mut blob).unwrap();
+                assert!(!String::from_utf8_lossy(&blob).contains("fixture"));
+                assert!(head.contains(if i == 0 {
+                    "if-none-match: *"
+                } else {
+                    "if-match: \"old\""
+                }));
+                let status = if i == 0 {
+                    "201 Created"
+                } else {
+                    "412 Precondition Failed"
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").unwrap()
+            }
+        }
+    });
+    let secret = "123456";
+    assert!(sync(&url, "demo", "test", "12345", None, "").is_err());
+    let call = |data, tag: &str| sync(&url, "demo", "test", "", data, tag);
+    call(Some("fixture".into()), "").unwrap();
+    let result = call(None, "").unwrap();
+    assert_eq!(result.etag, "\"v1\"");
+    assert_eq!(result.data.unwrap(), "fixture");
+    assert!(call(Some("fixture".into()), "\"old\"")
+        .err()
+        .unwrap()
+        .contains("版本"));
+    server.join().unwrap();
+    let mut b = seal(secret, "abc").unwrap();
+    b[33] ^= 1;
+    assert!(unseal(secret, &mut b).is_err());
+}
+const OBJECT: &str = "termnest.enc";
+fn snippet_base(service: &str, id: &str) -> Result<String> {
+    if id.is_empty() || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("请填写已有私密片段的 ID".into());
+    }
+    let base = match service {
+        "github" => "https://api.github.com/gists",
+        "gitee" => "https://gitee.com/api/v5/gists",
+        "gitlab" => "https://gitlab.com/api/v4/snippets",
+        _ => return Err("不支持此同步服务".into()),
+    };
+    Ok(format!("{base}/{id}"))
+}
+fn snippet(
+    service: &str,
+    id: &str,
+    token: &str,
+    secret: &str,
+    upload: Option<String>,
+    etag: &str,
+) -> Result<Snapshot> {
+    use base64::engine::general_purpose::STANDARD;
+    use sha2::{Digest, Sha256};
+    let url = snippet_base(service, id)?;
+    if secret.chars().count() < 6 || secret == token || token.is_empty() {
+        return Err("请检查令牌及同步口令".into());
+    }
+    let lab = service == "gitlab";
+    let client = Client::builder()
+        .user_agent("NestTerm")
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(err)?;
+    let request = |req: reqwest::blocking::RequestBuilder| {
+        let req = if lab {
+            req.header("PRIVATE-TOKEN", token)
+        } else if service == "gitee" {
+            req.header("Authorization", format!("token {token}"))
+        } else {
+            req.bearer_auth(token)
+        };
+        let response = req.send().map_err(|_| "同步服务连接失败")?;
+        if !response.status().is_success() {
+            return Err(format!("同步服务返回 {}", response.status()));
+        }
+        let mut buf = String::new();
+        response
+            .take(4_194_305)
+            .read_to_string(&mut buf)
+            .map_err(err)?;
+        if buf.len() > 4_194_304 {
+            return Err("云端片段过大".into());
+        }
+        Ok(buf)
+    };
+    let meta: serde_json::Value = serde_json::from_str(&request(client.get(&url))?).map_err(err)?;
+    if (lab && meta["visibility"] != "private") || (!lab && meta["public"] != false) {
+        return Err("仅支持非公开的片段".into());
+    }
+    let content = if lab {
+        let files = meta["files"].as_array().ok_or("无法读取文件列表")?;
+        if files
+            .iter()
+            .any(|f| f["path"] == OBJECT || f["file_path"] == OBJECT)
+        {
+            let branch = meta["default_branch"].as_str().unwrap_or("main");
+            if !branch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                return Err("分支名称不受支持".into());
+            }
+            Some(request(
+                client.get(format!("{url}/files/{branch}/{OBJECT}/raw")),
+            )?)
+        } else {
+            None
+        }
+    } else {
+        let files = meta["files"].as_object().ok_or("无法读取文件列表")?;
+        files
+            .get(OBJECT)
+            .map(|f| {
+                if f["truncated"] == true {
+                    return Err("云端文件被截断，请改用 WebDAV");
+                }
+                Ok(f["content"].as_str().ok_or("无法读取文件内容")?.to_string())
+            })
+            .transpose()?
+    };
+    let digest = |s: &str| STANDARD.encode(Sha256::digest(s.trim().as_bytes()));
+    if let Some(data) = upload {
+        if content.as_deref().map(digest).unwrap_or_default() != etag {
+            return Err("远端版本已变化，请先下载合并".into());
+        }
+        let encoded = STANDARD.encode(seal(secret, &data)?);
+        if encoded.len() > 950_000 {
+            return Err("片段过大，请改用 WebDAV".into());
+        }
+        let body = if lab {
+            serde_json::json!({"files":[{"action":if content.is_some(){"update"}else{"create"},"file_path":OBJECT,"content":encoded}]})
+        } else {
+            serde_json::json!({"files":{(OBJECT):{"content":encoded}}})
+        };
+        let write = if lab {
+            client.put(&url)
+        } else {
+            client.patch(&url)
+        };
+        request(
+            write
+                .header("Content-Type", "application/json")
+                .body(body.to_string()),
+        )?;
+        Ok(Snapshot {
+            data: None,
+            etag: digest(&encoded),
+        })
+    } else {
+        let encoded = content.ok_or("未找到 termnest.enc，请先上传")?;
+        let mut sealed = Zeroizing::new(STANDARD.decode(encoded.trim()).map_err(err)?);
+        Ok(Snapshot {
+            data: Some(unseal(secret, &mut sealed)?),
+            etag: digest(&encoded),
+        })
+    }
+}
+#[test]
+fn snippet_hosts() {
+    assert!(snippet_base("gitlab", "../1").is_err());
+    assert!(snippet_base("other", "abc").is_err());
+    assert_eq!(
+        snippet_base("github", "abc").unwrap(),
+        "https://api.github.com/gists/abc"
+    );
+}
+#[tauri::command]
+pub async fn log_archive(secret: String, data: String, read: bool) -> Result<String> {
+    let secret = Zeroizing::new(secret);
+    let data = Zeroizing::new(data);
+    if secret.chars().count() < 12 || data.len() > LIMIT {
+        return Err("口令至少 12 位，日志最多 2 MiB".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let pass = Zeroizing::new(format!("TermNest-log-v1:{}", secret.as_str()));
+        if read {
+            unseal(
+                &pass,
+                &mut STANDARD_NO_PAD.decode(data.as_bytes()).map_err(err)?,
+            )
+        } else {
+            Ok(STANDARD_NO_PAD.encode(seal(&pass, &data)?))
+        }
+    })
+    .await
+    .map_err(err)?
+}

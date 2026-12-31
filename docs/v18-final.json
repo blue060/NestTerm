@@ -1,0 +1,90 @@
+[
+  {
+    "stopped": 1,
+    "obscured": false,
+    "localAccess": 0,
+    "edits": 1,
+    "dispatch": 2,
+    "resumed": true,
+    "bytes": 25165824,
+    "acks": 2053,
+    "keys": 16384,
+    "inputCalls": 1024,
+    "drag": 96000,
+    "reads": 0,
+    "hoverIPC": 0,
+    "resizeCalls": 0,
+    "worst": "tabs-26",
+    "phases": {
+      "tabs": [
+        319,
+        29,
+        35
+      ],
+      "split": [
+        105,
+        30,
+        32
+      ],
+      "files": [
+        10,
+        23,
+        23
+      ],
+      "drag": [
+        192,
+        21,
+        26
+      ]
+    },
+    "maxTickGap": 35,
+    "elapsed": 13215,
+    "settled": true,
+    "recordedAndReplayed": true,
+    "highlights": 3
+  },
+  {
+    "stopped": 1,
+    "obscured": false,
+    "localAccess": 0,
+    "edits": 1,
+    "dispatch": 2,
+    "resumed": true,
+    "bytes": 25165824,
+    "acks": 2053,
+    "keys": 16384,
+    "inputCalls": 1024,
+    "drag": 96000,
+    "reads": 0,
+    "hoverIPC": 0,
+    "resizeCalls": 0,
+    "worst": "tabs-74",
+    "phases": {
+      "tabs": [
+        326,
+        28,
+        36
+      ],
+      "split": [
+        100,
+        30,
+        34
+      ],
+      "files": [
+        9,
+        25,
+        25
+      ],
+      "drag": [
+        194,
+        21,
+        23
+      ]
+    },
+    "maxTickGap": 36,
+    "elapsed": 13305,
+    "settled": true,
+    "recordedAndReplayed": true,
+    "highlights": 3
+  }
+]
