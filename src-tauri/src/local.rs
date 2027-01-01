@@ -75,6 +75,7 @@ fn run(
     let mut writer = pair.master.take_writer().map_err(err)?;
     let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
+    let mut master = Some(pair.master);
     let (output, stream) = sync_channel(8);
     std::thread::spawn(move || {
         let mut buf = [0; 16384];
@@ -98,9 +99,20 @@ fn run(
                     Err(TryRecvError::Empty) => break,
                 }
             }
+            // ConPTY can keep the output pipe open after PowerShell exits.
+            // Close it off-thread so we can still drain the last screen update.
+            #[cfg(windows)]
+            if master.is_some() && child.try_wait().map_err(err)?.is_some() {
+                let closing = master.take();
+                std::thread::spawn(move || drop(closing));
+            }
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(Cmd::Input(text)) => writer.write_all(text.as_bytes()).map_err(err)?,
-                Ok(Cmd::Size(x, y)) => pair.master.resize(dimensions(x, y)).map_err(err)?,
+                Ok(Cmd::Size(x, y)) => {
+                    if let Some(pty) = master.as_mut() {
+                        pty.resize(dimensions(x, y)).map_err(err)?;
+                    }
+                }
                 Ok(Cmd::Ack) => pending = pending.saturating_sub(1),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -130,19 +142,21 @@ fn windows_local_pwsh() {
     ]);
     cmd.cwd(std::env::temp_dir());
     let (tx, rx) = sync_channel(32);
-    let mut sender = Some(tx);
     let mut bytes = Vec::new();
+    let mut answered = false;
     run(cmd, (80, 24), rx, |data| {
         bytes.extend(data);
-        if String::from_utf8_lossy(&bytes).contains("NestTerm-42") {
-            sender.take();
-        } else if let Some(tx) = &sender {
-            tx.send(Cmd::Ack).unwrap();
+        // Mimic xterm.js replying to ConPTY's initial cursor-position request.
+        if !answered && bytes.windows(4).any(|w| w == b"\x1b[6n") {
+            tx.send(Cmd::Input("\x1b[1;1R".into())).unwrap();
+            answered = true;
         }
+        tx.send(Cmd::Ack).unwrap();
         Ok(())
     })
     .unwrap();
-    assert!(String::from_utf8_lossy(&bytes).contains("NestTerm-42"));
+    let screen = String::from_utf8_lossy(&bytes);
+    assert!(screen.contains("NestTerm-42"), "{screen:?}");
 }
 
 #[cfg(all(test, unix))]
