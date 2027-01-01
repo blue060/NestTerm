@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { automatic, startSync, stopSync, syncStatus } from "./sync";
 import { decode, combine, type Snapshot } from "./mirror";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { CloudDownload, CloudUpload, RefreshCw } from "lucide-vue-next";
 import { rules, validateRules, applyRules, type Rule } from "./rules";
@@ -121,6 +121,8 @@ const review = computed(() => {
   };
 });
 const oneClick = ref(false);
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 const lastSync = ref(localStorage.lastWebdavSync || "");
 function completed() {
   lastSync.value = new Date().toLocaleString();
@@ -148,11 +150,7 @@ async function sync(push: boolean, single = false) {
   msg.value = "";
   confirm.value = false;
   try {
-    const payload = JSON.stringify({
-      version: 1,
-      hosts: props.addresses(),
-      rules: rules.value,
-    });
+    const payload = snapshot();
     const result = await invoke<{ data: string | null; etag: string }>(
       "cloud_sync",
       {
@@ -170,6 +168,10 @@ async function sync(push: boolean, single = false) {
       }
       throw error;
     });
+    // A closed preview must never apply a late download or start a new PUT.
+    if (!push && disposed) return;
+    if (!push && payload !== snapshot())
+      throw Error("下载期间本机内容已变更，请重新同步");
     if (service.value === "webdav") {
       localStorage.webdavUrl = url.value;
       localStorage.webdavUser = user.value;

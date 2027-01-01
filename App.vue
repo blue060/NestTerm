@@ -409,6 +409,8 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
     if (action === "forget") { password.value = ""; return; }
     if (action === "delete" && old) {
       const identity = JSON.stringify(profile(old));
+      if (tabs.value.some(t => t.id === old.id && t.closeWarning))
+        throw "该主机仍有未保存的编辑或未完成的传输，请先处理对应标签";
       for (const t of tabs.value.filter((t) => t.owner === identity))
         close(t.sid, true);
       if (typeof indexedDB !== "undefined") await forgetQueue(identity);
@@ -515,6 +517,12 @@ function selectTab(id: string) {
     active.value = id;
   }
 }
+// A new standalone tab should leave the current split available on return.
+function showStandalone(id: string) {
+  if (secondary.value) parked = tree.value;
+  tree.value = "";
+  active.value = id;
+}
 const protocols=["VNC","FTP","S3"]
 type Restored={id:string;label:string;up:boolean;paused:boolean}
 onMounted(async()=>{
@@ -535,6 +543,7 @@ const tabs = ref<
       owner: string;
       remoteKind?:string;restored?:Restored[];
       locked?: string;
+      closeWarning?: string;
       x11?: ReturnType<typeof direct>;
       files: boolean;
       sid: string;
@@ -1007,9 +1016,7 @@ async function login() {
       else if (action.value === "rows" || action.value === "cols") {
         addPane(id, action.value === "rows");
       } else {
-        if (secondary.value) parked = tree.value;
-        secondary.value = "";
-        active.value = id;
+        showStandalone(id);
       }
       tabs.value.push(tab);
     }
@@ -1037,7 +1044,7 @@ const closing = ref(""),
   confirmClose = ref(localStorage.confirmClose === "true");
 watch(confirmClose, (v) => (localStorage.confirmClose = String(v)));
 function close(id: string, force = false) {
-  if (!force && confirmClose.value) {
+  if (!force && (confirmClose.value || tabs.value.find(t => t.sid === id)?.closeWarning)) {
     closing.value = id;
     return;
   }
@@ -1064,10 +1071,20 @@ const recent = ref<string[]>(JSON.parse(localStorage.recent || "[]"));
 const homeFolded = ref(new Set<string>());
 const rootClosed = ref(false);
 const filtering = computed(() => !!quick.value.trim());
+function hostDescription(h: Host) {
+  if (h.protocol === "本地终端") return h.localProgram || "系统默认 Shell";
+  if (h.protocol === "串口") return h.device;
+  const host = h.host.includes(":") && !h.host.startsWith("[") ? "[" + h.host + "]" : h.host;
+  return h.user + "@" + host + ":" + h.port;
+}
+function hostTitle(h: Host) {
+  const detail = hostDescription(h);
+  return !detail || detail === h.name ? h.name : h.name + " · " + detail;
+}
 const homeGroups = computed(() => {
-  const query = quick.value.trim().toLowerCase();
+  const query = quick.value.trim().toLowerCase().replace(/^ssh:\/\//, "");
   const matches = hosts.value.filter(host => !query ||
-    [host.name, host.group, host.tags, host.user + "@" + host.host + ":" + host.port]
+    [host.name, host.group, host.tags, host.host, hostDescription(host)]
       .some(value => value?.toLowerCase().includes(query)));
   return groupsFor(matches, "", query ? new Set<string>() : homeFolded.value);
 });
@@ -1091,9 +1108,7 @@ function showQuick() {
 }
 const empty = () => {
   quick.value = quickError.value = "";
-  if (secondary.value) parked = tree.value;
-  secondary.value = "";
-  active.value = "";
+  showStandalone("");
 };
 function toggle() {
   sidebar.value = !sidebar.value;
@@ -1186,7 +1201,7 @@ function shortcut(e: KeyboardEvent) {
     e.keyCode === 229 ||
     e.altKey ||
     !(mac ? e.metaKey : e.ctrlKey && e.shiftKey) ||
-    document.querySelector(".files .veil,.terminal .veil")
+    document.querySelector(".files:not(.parked) .veil,.terminal .veil")
   )
     return;
   if (
@@ -1273,8 +1288,13 @@ function quickConnect() {
     host = raw.replace(/^\[|\]$/g, ""),
     port = Number(number ?? 22);
   const candidates = hosts.value.filter(
-    (h) => h.host === host && h.port === port && (!user || h.user === user),
+    (h) => remoteHost(h) && h.host.toLowerCase() === host.toLowerCase() &&
+      h.port === port && (!user || h.user === user),
   );
+  if (candidates.length > 1) {
+    quickError.value = "这个地址有多个连接配置，请从下方选择";
+    return;
+  }
   if (candidates.length === 1) {
     void open(candidates[0]);
     return;
@@ -1322,16 +1342,27 @@ function foldAll() {
     : new Set(paths.value.map((n) => n.g));
 }
 let revealTab = 0;
-watch(active, () => {
+function revealActiveTab() {
   cancelAnimationFrame(revealTab);
   revealTab = requestAnimationFrame(() => {
-    const tab = document.querySelector<HTMLElement>(".session-tab.on");
+    const tab = document.querySelector<HTMLElement>(".tab-strip > button.on");
     const strip = tab?.parentElement;
     if (!tab || !strip || strip.scrollWidth <= strip.clientWidth) return;
     tab.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   });
+}
+watch(active, revealActiveTab);
+let tabObserver: ResizeObserver | undefined;
+onMounted(() => {
+  const strip = document.querySelector(".tab-strip");
+  if (!strip || typeof ResizeObserver === "undefined") return;
+  tabObserver = new ResizeObserver(revealActiveTab);
+  tabObserver.observe(strip);
 });
-onBeforeUnmount(() => cancelAnimationFrame(revealTab));
+onBeforeUnmount(() => {
+  tabObserver?.disconnect();
+  cancelAnimationFrame(revealTab);
+});
 function moveHost(h: Host, dir: number) {
   const i = hosts.value.indexOf(h);
   for (let j = i + dir; j >= 0 && j < hosts.value.length; j += dir) {
@@ -1361,10 +1392,7 @@ function openX(h: Host, kind: Action = "normal") {
     files: false,
   });
   if (kind === "rows" || kind === "cols") addPane(sid, kind === "rows");
-  else {
-    tree.value = "";
-    active.value = sid;
-  }
+  else showStandalone(sid);
 }
 function renameHost(){
  const h=hosts.value.find(v=>v.id===draft.value.id)
@@ -1415,8 +1443,8 @@ function tabMenu(e: MouseEvent, t: (typeof tabs.value)[number]) {
   showMenu(e, [
     {
       label: t.local ? "新建本地终端" : t.files ? "打开终端" : "打开 SFTP",
-      icon: t.files ? SquareTerminal : FolderOpen,
-      run: () => open(t, !t.files),
+      icon: t.local || t.files ? SquareTerminal : FolderOpen,
+      run: () => t.local ? openLocal() : open(t, !t.files),
     },
     ...(!t.files && !t.locked
       ? [
@@ -1650,8 +1678,7 @@ function openLocal(kind: Action = "normal", preset?: Host) {
   if (kind === "rows" || kind === "cols") {
     addPane(sid, kind === "rows");
   } else {
-    secondary.value = "";
-    active.value = sid;
+    showStandalone(sid);
   }
 }
 const logFilter = ref("");
@@ -2101,7 +2128,7 @@ function mergeHosts(list: unknown[]) {
       "
     >
       <b>关闭 {{ tabs.find((t) => t.sid === closing)?.name }}？</b
-      ><small>此标签的连接和正在进行的任务会中断。</small>
+      ><small>{{ tabs.find(t => t.sid === closing)?.closeWarning || "此标签的连接和正在进行的任务会中断。" }}</small>
       <div class="host-end">
         <button type="button" @click="closing = ''">取消</button
         ><button class="primary">关闭标签</button>
@@ -2115,7 +2142,9 @@ function mergeHosts(list: unknown[]) {
     :class="{ mac }"
   >
     <header data-tauri-drag-region>
-      <img class="brand" src="./icon.svg" alt="" />NestTerm<button
+      <template v-if="mac"><img class="brand" src="./icon.svg" alt="" />NestTerm</template>
+      <span v-else>主机管理</span>
+      <button
         title="收起侧栏"
         @click="toggle"
       >
@@ -2187,7 +2216,7 @@ function mergeHosts(list: unknown[]) {
           :class="{ current: primary?.id === h.id }"
         >
           <button
-            :title="h.name + ' · ' + h.user + '@' + h.host + ':' + h.port"
+            :title="hostTitle(h)"
             @contextmenu.prevent="hostMenu($event, h)"
             @click="open(h)"
           >
@@ -2219,7 +2248,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.5</small>
+      <Settings2 />偏好设置<small>v0.19.6</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2270,7 +2299,7 @@ function mergeHosts(list: unknown[]) {
           <Plus />
         </button>
       </div>
-      <div class="actions" @contextmenu.prevent="settings = true">
+      <div class="actions" @wheel="scrollTabs" @contextmenu.prevent="settings = true">
         <button v-if="tabs.length > 1" title="所有标签页" @click="tabList">
           <ChevronDown />
         </button>
@@ -2380,7 +2409,7 @@ function mergeHosts(list: unknown[]) {
                 <Folder v-if="closed" /><FolderOpen v-else />{{ label }}
               </button>
               <button v-for="host in list" :key="host.id" class="home-host"
-                :title="host.name + ' · ' + (host.device || host.user + '@' + host.host)"
+                :title="hostTitle(host)"
                 @contextmenu.prevent.stop="hostMenu($event, host)" @click="open(host)">
                 <SquareTerminal /><span>{{ host.name }}</span>
               </button>
@@ -2428,6 +2457,7 @@ function mergeHosts(list: unknown[]) {
             :compact="docked === t.sid"
             @expand="selectTab(t.sid)"
             @undock="dockId = ''"
+            @close-warning="t.closeWarning = $event"
             :tab="t"
             @settings="settings = true"
             @commands="commandBar?.open('quick')"
@@ -2511,7 +2541,7 @@ function mergeHosts(list: unknown[]) {
       <template v-else-if="primary">
         <LockKeyhole />{{ primary.files ? "SFTP" : "SSH" }}
         <span class="sep"></span>
-        <span class="status-host" :title="primary.user + '@' + primary.host + ':' + primary.port">{{ primary.user }}@{{ primary.host }}:{{ primary.port }}</span>
+        <span class="status-host" :title="hostDescription(primary)">{{ hostDescription(primary) }}</span>
       </template>
       <template v-else
         ><button
@@ -2808,7 +2838,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.5</b
+          <b>NestTerm 0.19.6</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small

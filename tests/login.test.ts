@@ -144,6 +144,7 @@ test("terminal page saves and opens a local program without probing SSH", async 
     root.querySelector<HTMLButtonElement>(".host-end .primary")!.click();
     await nextTick();
     expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({ local: true, localProgram: "pwsh.exe", stored: false });
+    expect(root.querySelector(".home-host")?.getAttribute("title")).toBe("pwsh.exe");
     root.querySelector<HTMLButtonElement>(".tree-body .row button")!.click();
     await nextTick();
     expect(root.querySelector(".session-tab")?.textContent).toContain("pwsh.exe");
@@ -180,6 +181,7 @@ test("serial settings hide SSH controls and save without SSH credentials",async(
     root.querySelector<HTMLButtonElement>(".host-end .primary")!.click();
     await nextTick();
     expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({protocol:"串口",device:"COM7",stored:false});
+    expect(root.querySelector(".tree-body .row button")?.getAttribute("title")).toBe("COM7");
     expect(invoke.mock.calls.some(([cmd])=>["authenticate","probe","save_credential"].includes(cmd))).toBe(false);
   }finally{app.unmount();root.remove()}
 });
@@ -250,6 +252,27 @@ test("legacy host, opt-in storage, SFTP reuses stored choice and editing identit
   app.unmount();
   root.remove();
 });
+test("同一 IPv6 地址有多份配置时先选择，避免绕过保存的连接配置", async () => {
+  localStorage.clear();
+  localStorage.hosts = JSON.stringify(["a","b"].map(id => ({
+    id, name:id, host:"::1", user:"qa", port:2222, stored:true,
+  })));
+  invoke.mockReset().mockResolvedValue(undefined);
+  const root = document.createElement("div");
+  const app = createApp(App);
+  app.mount(root);
+  try {
+    const field = root.querySelector<HTMLInputElement>(".home-search input")!;
+    field.value = "ssh://qa@[::1]:2222";
+    field.dispatchEvent(new Event("input"));
+    field.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter"}));
+    await nextTick();
+    expect(root.textContent).toContain("多个连接配置");
+    expect(root.querySelectorAll(".home-host")).toHaveLength(2);
+    expect(invoke.mock.calls.some(([op]) => ["authenticate","probe"].includes(op))).toBe(false);
+  } finally { app.unmount(); }
+});
+
 test("quick SSH parses IPv6 and does not save temporary credentials", async () => {
   localStorage.clear();
   invoke

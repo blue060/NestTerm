@@ -8,6 +8,7 @@ vi.mock("../Files.vue",()=>({default:{template:"<div/>"}}));
 vi.mock("../Shell.vue",()=>({default:{template:"<div/>"}}));
 test("恢复传输队列后仍可手动恢复工作区，切换首页保留分屏",async()=>{
  localStorage.clear();
+ localStorage.plusLocal="true";
  const hosts=["one","two"].map(id=>({id,name:id,host:id,user:"fixture",port:22,stored:true}));
  localStorage.hosts=JSON.stringify(hosts);
  const views=hosts.map(({id,host,user,port})=>{
@@ -26,6 +27,10 @@ test("恢复传输队列后仍可手动恢复工作区，切换首页保留分�
    await click(".home-tab");
    await click('[title="恢复上次工作区"]');
    await vi.waitFor(()=>expect(root.querySelectorAll(".session-tab")).toHaveLength(3));
+   expect(root.querySelector(".divider")?.getAttribute("title")).toContain("42%");
+   await click('.tab-strip [title="本地终端"]');
+   expect(root.querySelector(".divider")).toBeNull();
+   await click(".session-tab:nth-of-type(3)");
    expect(root.querySelector(".divider")?.getAttribute("title")).toContain("42%");
    await click(".home-tab");
    await click(".session-tab:nth-of-type(3)");
@@ -72,6 +77,12 @@ test("取消请求失败时保留队列项并允许重试",async()=>{
  const cancel=()=>Array.from(root.querySelectorAll(".transfers button")).find(b=>b.textContent?.trim()==="取消")!.dispatchEvent(new MouseEvent("click"));
  try {
    await vi.waitFor(()=>expect(root.textContent).toContain("fixture"));
+   root.querySelector(".session-tab .close")!.dispatchEvent(new MouseEvent("click"));
+   await nextTick();
+   expect(root.textContent).toContain("关闭标签将取消未完成的传输");
+   root.querySelector<HTMLButtonElement>(".veil .host-end button")!.click();
+   await nextTick();
+   expect(invoke.mock.calls.some(([op])=>op==="storage_stop")).toBe(false);
    cancel();
    await vi.waitFor(()=>expect(root.textContent).toContain("取消失败"));
    expect(root.querySelector(".transfers")?.textContent).toContain("已暂停");

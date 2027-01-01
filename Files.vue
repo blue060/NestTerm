@@ -2,6 +2,7 @@
 import { pending, checkpoint, type RecordData } from "./queue";
 import {
   computed,
+  watch,
   markRaw,
   reactive,
   ref,
@@ -40,7 +41,7 @@ import {
   FilePenLine,
 } from "lucide-vue-next";
 const showLocal = ref(false);
-const emit = defineEmits(["login", "expand", "undock"]);
+const emit = defineEmits(["login", "expand", "undock", "close-warning"]);
 const props = defineProps<{
   compact?: boolean;
   tab: {
@@ -211,6 +212,7 @@ type Task = {
   file?: File;
   entry?: FileSystemEntry;
   resume: boolean;
+  stopping?: Promise<void>;
   status: string;
   done: number;
   total: number;
@@ -293,8 +295,9 @@ async function restoreQueue() {
     warning.value = "队列读取失败：" + String(e);
   }
 }
-async function load(p: Pane, dir = p.path, mayRetry = true) {
+async function load(p: Pane, dir = p.path, mayRetry = true, refresh = false) {
   if (p.busy || closed) return;
+  const editing = refresh && p.address !== p.path;
   p.busy = true;
   p.error = "";
   const browse = () => invoke<Listing>("browse", { id, remote: p.remote, dir });
@@ -313,11 +316,12 @@ async function load(p: Pane, dir = p.path, mayRetry = true) {
         throw e;
       result = await browse();
     }
+    if (closed) return;
     if (result.path !== p.path) p.filter = "";
     Object.assign(p, result, {
       items: markRaw(result.items),
-      address: result.path,
-      limit: 150,
+      address: editing ? p.address : result.path,
+      limit: refresh ? p.limit : 150,
     });
     if (owner)
       try {
@@ -328,7 +332,7 @@ async function load(p: Pane, dir = p.path, mayRetry = true) {
       } catch {}
   } catch (e) {
     p.error = String(e);
-    p.address = p.path;
+    if (!editing) p.address = p.path;
   } finally {
     p.busy = false;
   }
@@ -348,9 +352,21 @@ onMounted(async () => {
       if (owner)
         dirs = JSON.parse(localStorage.getItem("dirs:" + owner) || "[]");
     } catch {}
+    async function initial(p: Pane, remembered: string, configured = "") {
+      const home = p.remote ? "." : "";
+      await load(p, configured || remembered || home);
+      // A removed directory from the last session must not leave a blank pane.
+      // Never redirect an explicitly configured destination.
+      if (!closed && !configured && remembered && remembered !== home &&
+          !p.path && !(p.remote && offline.value)) {
+        const error = p.error;
+        await load(p, home, false);
+        if (p.path) p.error = "上次目录不可用，已返回主目录：" + error;
+      }
+    }
     await Promise.all([
-      load(panes[0], dirs[0] || ""),
-      load(panes[1], props.tab.remoteDir || dirs[1] || "."),
+      initial(panes[0], dirs?.[0]),
+      initial(panes[1], dirs?.[1], props.tab.remoteDir),
     ]);
     if (closed) return;
     if (!offline.value) void pump();
@@ -434,6 +450,16 @@ const editor = ref(false),
   editorPath = ref(""),
   discard = ref(false);
 const external = ref(false);
+const originalText = computed(() => original.value.replace(/\r\n/g, "\n"));
+const unsaved = computed(() => editor.value && (
+  external.value || changing.value || text.value !== originalText.value
+));
+watch([unsaved, unfinished], ([dirty, count]) => {
+  emit("close-warning", [
+    dirty ? "关闭后将丢弃未保存的远程编辑和外部编辑副本。" : "",
+    count ? "仍有 " + count + " 个传输任务，关闭后将中断传输。" : "",
+  ].join(""));
+});
 const editId = crypto.randomUUID();
 let disposed = false;
 onBeforeUnmount(() => (disposed = true));
@@ -476,7 +502,7 @@ function closeEditor() {
     return;
   }
   if (changing.value) return;
-  if (text.value !== original.value.replace(/\r\n/g, "\n") && !discard.value) {
+  if (text.value !== originalText.value && !discard.value) {
     discard.value = true;
     return;
   }
@@ -494,7 +520,7 @@ async function editText(save: boolean) {
   failure.value = "";
   try {
     const body =
-      text.value === original.value.replace(/\r\n/g, "\n")
+      text.value === originalText.value
         ? original.value
         : original.value.includes("\r\n")
           ? text.value.replace(/\r?\n/g, "\r\n")
@@ -506,7 +532,7 @@ async function editText(save: boolean) {
       ...(save ? { original: original.value, content: body } : {}),
     });
     original.value = content;
-    text.value = content.replace(/\r\n/g, "\n");
+    text.value = originalText.value;
     action.value = "";
     editor.value = true;
     if (save) {
@@ -635,6 +661,7 @@ async function change() {
   }
 }
 async function cancel(t: Task, pause = false) {
+  if (t.finished || t.stopping) return;
   if (t.status === "等待" || t.status === "等待重连") {
     keep(t);
     t.status = "已取消";
@@ -643,11 +670,24 @@ async function cancel(t: Task, pause = false) {
     t.entry = undefined;
     return;
   }
+  if (t.status !== "传输中") return;
+  const key = t.key;
   t.status = pause ? "暂停中" : "取消中";
-  keep(t, pause ? "paused" : undefined);
-  await invoke("stop_files", { id, key: t.key, pause });
+  t.stopping = invoke("stop_files", { id, key, pause });
+  try {
+    await t.stopping;
+    if (!closed && !t.finished && t.key === key) keep(t, pause ? "paused" : undefined);
+  } catch (error) {
+    if (!closed && !t.finished && t.key === key) {
+      t.status = "传输中";
+      warning.value = (pause ? "暂停" : "取消") + "失败：" + String(error);
+    }
+  } finally {
+    if (t.key === key) t.stopping = undefined;
+  }
 }
 function retry(t: Task) {
+  t.stopping = undefined;
   rewind = true;
   t.key = id + ":" + crypto.randomUUID();
   t.resume = true;
@@ -675,9 +715,12 @@ async function transfer(t: Task, remote: string, name: string, file?: File) {
       t.total = total;
       lastUpdate = performance.now();
     }
-    if (next && file && t.status === "传输中") {
+    if (next && file) {
       try {
+        if (t.stopping) await t.stopping.catch(() => {});
+        if (closed || t.finished || t.key !== key || t.status !== "传输中") return;
         const data = await file.slice(done, done + 262144).arrayBuffer();
+        if (t.stopping) await t.stopping.catch(() => {});
         if (!closed && t.status === "传输中" && t.key === key)
           await invoke("chunk", data, { headers: { "x-job": key } });
       } catch (e) {
@@ -735,6 +778,7 @@ async function execute(t: Task) {
     if (closed || t.finished) return;
     t.status = "传输中";
     await save(t, "started").catch(() => {});
+    if (t.stopping) await t.stopping.catch(() => {});
     check(t);
     try {
       if (t.entry) await walkDrop(t, t.entry, t.remote);
@@ -808,8 +852,8 @@ async function pump() {
   } finally {
     running = false;
     if (!closed && !offline.value) {
-      void load(panes[0]);
-      void load(panes[1], panes[1].path || ".");
+      for (const pane of panes)
+        if (pane.path) void load(pane, pane.path, true, true);
     }
   }
 }
@@ -895,6 +939,8 @@ function bytes(n: number) {
       >
       <button
         v-if="offline || (status && !status.startsWith('正在'))"
+        :disabled="unsaved"
+        :title="unsaved ? '请先保留编辑内容或放弃更改' : undefined"
         @click="emit('login')"
       >
         重新登录</button
@@ -1097,7 +1143,7 @@ function bytes(n: number) {
             t.status
           }}</span>
           <div class="ops">
-            <button v-if="!t.finished" title="取消传输" @click="cancel(t)">
+            <button v-if="!t.finished" :disabled="!!t.stopping" title="取消传输" @click="cancel(t)">
               <X />
             </button>
             <button

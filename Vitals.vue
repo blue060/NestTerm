@@ -58,6 +58,7 @@ onBeforeUnmount(
 </script>
 <template>
   <div class="vitals" role="region" aria-label="服务器监控">
+    <div class="metrics">
     <div class="machine" :title="name">
       <Activity /><span>{{name}}</span>
     </div>
@@ -114,6 +115,7 @@ onBeforeUnmount(
       {{ error || "正在读取 Linux 指标…"
       }}<button v-if="error" @click="$emit('retry')">重试监控</button>
     </p>
+    </div>
     <button title="停止监控" @click="$emit('close')"><X /></button>
   </div>
 </template>
@@ -121,7 +123,8 @@ onBeforeUnmount(
 .vitals,.vitals div,.vitals button{display:flex;align-items:center;gap:6px}
 .vitals{flex:none;min-width:0;white-space:nowrap;overflow-x:auto;gap:15px;padding:0 12px;min-height:36px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;font-variant-numeric:tabular-nums;container-type:inline-size}
 .machine span{max-width:110px;overflow:hidden;text-overflow:ellipsis}
-.vitals>*{flex:none}
+.vitals .metrics{min-width:0;overflow-x:auto;gap:15px}
+.metrics>*,.vitals>button{flex:none}
 .vitals button{margin-left:auto;padding:4px}
 p{margin:0;display:flex;align-items:center}
 svg,strong{color:var(--accent)}
@@ -130,7 +133,8 @@ i,b{height:4px;border-radius:4px;display:block;background:var(--line)}
 i{width:40px}
 b{background:var(--accent)}
 .rates svg:first-child{color:var(--mint)}
-@container (max-width:1120px){.vitals>small{display:none}}
+@container (max-width:1120px){.metrics>small{display:none}}
+@container (max-width:600px){.vitals .metrics{gap:8px}}
 @container (max-width:950px){.vitals div small,.machine span{display:none}}
 @container (max-width:820px){.vitals i,.vitals .chart{display:none}}
 @container (max-width:680px){.vitals .machine{display:none}}

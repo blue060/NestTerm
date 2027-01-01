@@ -2,6 +2,7 @@
 import { createApp, nextTick } from "vue";
 import { test, expect, vi } from "vitest";
 import Files from "../Files.vue";
+import { popup } from "../menu";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
 test("crossing local pane does not access files or IPC; drop queues once and cancellation stops both jobs", async () => {
@@ -72,6 +73,38 @@ test("crossing local pane does not access files or IPC; drop queues once and can
   expect(invoke.mock.calls.filter(([op]) => op === "transfer")).toHaveLength(1);
   app.unmount();
 });
+test("关闭提醒跟随远程编辑状态，撤销到原文后清除", async () => {
+  invoke.mockReset().mockImplementation(async (op, data) => {
+    if (op === "browse") return {
+      path: data.remote ? "/remote" : "/local", parent: "/", items: [["fixture", false, 5, 420]],
+    };
+    if (op === "edit_remote") return "one\r\ntwo";
+  });
+  const root = document.createElement("div");
+  const warn = vi.fn();
+  const app = createApp(Files, {tab:{sid:"fixture"}, visible:true, onCloseWarning:warn});
+  app.mount(root);
+  try {
+    await vi.waitFor(() => expect(root.querySelector(".entry")).toBeTruthy());
+    root.querySelector<HTMLButtonElement>('button[title="远端操作"]')!.click();
+    popup.value!.items.find(i => i.label === "编辑文本")!.run();
+    await vi.waitFor(() => expect(root.querySelector(".editor textarea")).toBeTruthy());
+    const editor = root.querySelector<HTMLTextAreaElement>(".editor textarea")!;
+    expect(editor.value).toBe("one\ntwo");
+    editor.value = "edited";
+    editor.dispatchEvent(new Event("input"));
+    await nextTick();
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("未保存"));
+    editor.value = "one\ntwo";
+    editor.dispatchEvent(new Event("input"));
+    await nextTick();
+    expect(warn).toHaveBeenLastCalledWith("");
+  } finally {
+    popup.value = undefined;
+    app.unmount();
+  }
+});
+
 test("directory drop enumerates only on release and preserves empty folders across batches", async () => {
   invoke.mockReset();
   invoke.mockImplementation(async (op, p) => {

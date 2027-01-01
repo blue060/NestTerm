@@ -20,6 +20,11 @@ try {
         transformCallback:()=>1, unregisterCallback(){},
         async invoke(op, args) {
           if (op === "storage_restore") return [[],0];
+          if (op === "monitor") {
+            args.out.onmessage({cpu:100,load:12,swap:100,free:0,mem:100,available:0,
+              disk:100,used:100,rx:99999999,tx:99999999,uptime:86400});
+            return new Promise(()=>{});
+          }
           if (op === "connect") {
             window.stream = args.out;
             window.grid = args.size;
@@ -32,7 +37,17 @@ try {
     }, {theme, size});
     await page.goto("http://127.0.0.1:" + server.httpServer.address().port);
     await page.waitForFunction(() => window.stream && document.querySelector(".xterm-rows"));
+    if (process.platform === "win32") assert.doesNotMatch(await page.locator("aside header").innerText(), /NestTerm/);
+    await page.click('[title="收起侧栏"]');
+    const gap = await page.evaluate(() => document.querySelector(".home-tab").getBoundingClientRect().left -
+      document.querySelector('[title="显示侧栏"]').getBoundingClientRect().right);
+    assert.ok(gap >= 0 && gap <= 12);
+    await page.click('[title="显示侧栏"]');
     for (const [width,height] of [[1280,800],[820,512]]) {
+      if (width === 820) {
+        await page.click('[title="服务器监控"]');
+        await page.waitForSelector(".vitals", {timeout:3000});
+      }
       await page.setViewportSize({width,height});
       await page.waitForTimeout(400);
       await page.evaluate(() => window.stream.onmessage(new TextEncoder().encode(
@@ -57,6 +72,9 @@ try {
           throw Error("missing ls column " + row.textContent);
         }
         const style = getComputedStyle(cmd.querySelector("span"));
+        if (el(".vitals") && (!el(".vitals").textContent.includes("100.0%") ||
+            rect('[title="停止监控"]').right > rect(".vitals").right))
+          throw Error("Monitor metrics missing or close button clipped");
         const delta = Math.abs(column(first,"S")-column(second,"c"));
         return {grid:window.grid, rows:rows.length, size:style.fontSize, family:style.fontFamily,
           delta, html:delta>1?[first.innerHTML,second.innerHTML]:undefined,
@@ -65,7 +83,7 @@ try {
           fg:style.color,bg:getComputedStyle(el(".shell")).backgroundColor,
           aligned:first.textContent.startsWith("1panel") && second.textContent.startsWith("3x-ui") &&
             delta <= 1,
-          bottomGap:rect("footer").top-last.getBoundingClientRect().bottom,
+          bottomGap:rect(el(".vitals") ? ".vitals" : "footer").top-last.getBoundingClientRect().bottom,
           fits:rect(".xterm-screen").right<=rect(".terminal-grid").right+1 &&
             rect("footer").bottom<=innerHeight+1 && el("footer").scrollWidth<=el("footer").clientWidth+1 &&
             last.textContent.startsWith("demo$")};
@@ -76,8 +94,19 @@ try {
       assert.match(result.family,/JetBrains Mono/);
       assert.equal(result.bg,"rgb(16, 18, 22)");
       assert.equal(result.fg,"rgb(217, 217, 217)");
-      assert.ok(result.loaded && result.bold && result.fits && result.aligned && result.bottomGap>=10);
+      assert.ok(result.loaded && result.bold && result.fits && result.aligned && result.bottomGap>=17);
     }
+    // Reproduce an overflowing strip without opening additional SSH sessions.
+    await page.locator(".tab-strip").evaluate(strip => {
+      strip.style.maxWidth = "160px";
+      strip.querySelector(".session-tab").style.width = "135px";
+    });
+    await page.waitForFunction(() => {
+      const tab = document.querySelector(".session-tab.on");
+      return tab.getBoundingClientRect().right <= tab.parentElement.getBoundingClientRect().right + 1;
+    }, null, {timeout:3000});
+    await page.locator(".home-tab").evaluate(button => button.click());
+    await page.waitForFunction(() => document.querySelector(".tab-strip").scrollLeft <= 1, null, {timeout:3000});
     await page.close();
   }
 } finally {

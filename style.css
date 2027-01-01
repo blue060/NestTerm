@@ -344,7 +344,7 @@ sub {
 }
 nav {
   background: var(--panel);
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 6px;
   padding: 0 9px;
 }
@@ -660,7 +660,7 @@ form code {
 .shell {
   flex: 1;
   min-height: 0;
-  padding: 12px;
+  padding: 12px 12px 18px;
   overflow: hidden;
 }
 .divider {
@@ -1277,6 +1277,7 @@ nav .actions button.on {
   height: 100%;
 }
 nav .actions {
+  margin-left: auto;
   gap: 0;
   max-width: 76%;
   overflow-x: auto;

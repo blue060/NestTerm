@@ -336,6 +336,36 @@ test("WebDAV restart reconciles another device's deletion and resolves concurren
   app.unmount();
 });
 
+test.each(["closed", "missing", "changed"])("ignore stale WebDAV download after %s", async scenario => {
+  const root = document.createElement("div");
+  const local = decode(snap("local")).hosts;
+  const reconcile = vi.fn();
+  const app = createApp(Cloud, { addresses: () => local, merge: vi.fn(), reconcile });
+  let finish!: () => void;
+  invoke.mockReset().mockImplementation(() => new Promise((resolve, reject) => {
+    finish = () => scenario === "missing"
+      ? reject("WebDAV 404：未找到快照")
+      : resolve({ data: snap("remote"), etag: '"old"' });
+  }));
+  app.mount(root);
+  root.querySelectorAll("input").forEach((field, index) => {
+    field.value = ["https://dav.example.test/", "demo", "fixture"][index];
+    field.dispatchEvent(new Event("input"));
+  });
+  await nextTick();
+  root.querySelector<HTMLButtonElement>(".sync-actions button")!.click();
+  if (scenario === "changed") local[0].name = "edited";
+  else app.unmount();
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  if (scenario === "changed") {
+    expect(root.textContent).toContain("本机内容已变更");
+    app.unmount();
+  }
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(reconcile).not.toHaveBeenCalled();
+});
+
 test.each(["create", "merge", "denied"])("one-click WebDAV %s", async scenario => {
   const root = document.createElement("div");
   const local = decode(snap("local")).hosts;

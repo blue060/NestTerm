@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, reactive, computed, onBeforeUnmount, nextTick } from "vue";
+import { onMounted, ref, reactive, computed, onBeforeUnmount, nextTick, watch } from "vue";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import {
   Monitor,
@@ -92,6 +92,10 @@ type Task = {
 };
 const tasks = ref<Task[]>([]);
 const pending = computed(() => tasks.value.some((t) => t.state !== "完成"));
+const emit = defineEmits(["close-warning"]);
+watch(pending, value => emit("close-warning", value
+  ? "关闭标签将取消未完成的传输，并从队列中移除这些任务。"
+  : ""));
 let pumping = false,
   disposed = false;
 async function enqueue(up: boolean, folder: boolean, row?: Entry) {

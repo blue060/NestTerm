@@ -64,6 +64,66 @@ test("durable queue distinguishes waiting, paused, interrupted and external task
   await forgetQueue(owner);
   expect(await pending("other")).toHaveLength(1);
 });
+test.each(["暂停并保留进度", "取消传输"])("SFTP %s 请求失败保留任务，重试后再移除", async title => {
+  await checkpoint("a", job);
+  let stop!: () => void;
+  let fail = true;
+  invoke.mockReset().mockImplementation(async (op, data) => {
+    if (op === "browse") return {path: "/target", parent: "/", items: []};
+    if (op === "transfer") return new Promise((_, reject) => {
+      stop = () => reject("已取消");
+    });
+    if (op === "stop_files" && data.key) {
+      if (fail) throw Error("控制请求失败");
+      stop();
+    }
+  });
+  const { root, app } = mount();
+  try {
+    await vi.waitFor(() => expect(stop).toBeTypeOf("function"));
+    root.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("控制请求失败"));
+    expect(root.querySelector(".task")?.textContent).toContain("传输中");
+    expect((await pending(owner))[0].phase).toBe("started");
+    fail = false;
+    root.querySelector<HTMLButtonElement>('button[title="取消传输"]')!.click();
+    await vi.waitFor(async () => expect(await pending(owner)).toHaveLength(0));
+    expect(root.textContent).toContain("已取消");
+  } finally {
+    app.unmount();
+    await forgetQueue(owner);
+  }
+});
+
+test("恢复失效目录后返回主目录，后台刷新保留正在输入的路径", async () => {
+  localStorage.setItem("dirs:" + owner, JSON.stringify(["/gone", "/gone"]));
+  await checkpoint("a", job);
+  let finish!: () => void;
+  invoke.mockReset().mockImplementation(async (op, data) => {
+    if (op === "browse") {
+      if (data.dir === "/gone") throw Error("不存在");
+      return {path: data.remote ? "/remote" : "/home", parent: "/", items: []};
+    }
+    if (op === "sftp_check") return true;
+    if (op === "transfer") return new Promise<void>(resolve => { finish = resolve; });
+  });
+  const { root, app } = mount();
+  try {
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    const fields = root.querySelectorAll<HTMLInputElement>(".pane input[placeholder='输入路径后回车']");
+    expect([...fields].map(f => f.value)).toEqual(["/home","/remote"]);
+    fields[1].value = "/typing";
+    fields[1].dispatchEvent(new Event("input"));
+    finish();
+    await vi.waitFor(() => expect(root.textContent).toContain("已完成"));
+    expect(fields[1].value).toBe("/typing");
+  } finally {
+    app.unmount();
+    await forgetQueue(owner);
+    localStorage.removeItem("dirs:" + owner);
+  }
+});
+
 test("broken connection performs one verified reconnect then resumes; permission denied remains failed", async () => {
   await checkpoint("a", job);
   let healthy = false,
