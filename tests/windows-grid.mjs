@@ -57,11 +57,14 @@ try {
           throw Error("missing ls column " + row.textContent);
         }
         const style = getComputedStyle(cmd.querySelector("span"));
+        const delta = Math.abs(column(first,"S")-column(second,"c"));
         return {grid:window.grid, rows:rows.length, size:style.fontSize, family:style.fontFamily,
+          delta, html:delta>1?[first.innerHTML,second.innerHTML]:undefined,
+          bold:document.fonts.check('700 '+style.fontSize+' "JetBrains Mono"', "W"),
           loaded:document.fonts.check(style.fontSize+' "JetBrains Mono"', "W"),
           fg:style.color,bg:getComputedStyle(el(".shell")).backgroundColor,
           aligned:first.textContent.startsWith("1panel") && second.textContent.startsWith("3x-ui") &&
-            Math.abs(column(first,"S")-column(second,"c")) <= 1,
+            delta <= 1,
           bottomGap:rect("footer").top-last.getBoundingClientRect().bottom,
           fits:rect(".xterm-screen").right<=rect(".terminal-grid").right+1 &&
             rect("footer").bottom<=innerHeight+1 && el("footer").scrollWidth<=el("footer").clientWidth+1 &&
@@ -73,7 +76,7 @@ try {
       assert.match(result.family,/JetBrains Mono/);
       assert.equal(result.bg,"rgb(16, 18, 22)");
       assert.equal(result.fg,"rgb(217, 217, 217)");
-      assert.ok(result.loaded && result.fits && result.aligned && result.bottomGap>=10);
+      assert.ok(result.loaded && result.bold && result.fits && result.aligned && result.bottomGap>=10);
     }
     await page.close();
   }

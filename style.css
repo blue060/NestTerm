@@ -1247,6 +1247,8 @@ nav .actions button.on {
   box-shadow: 0 8px 24px #0005;
 }
 .shell .xterm {
+  text-rendering: geometricPrecision;
+  font-kerning: none;
   font-variant-ligatures: none;
 }
 :root[data-theme="Night Owl"] {

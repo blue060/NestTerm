@@ -17,9 +17,9 @@ if ("__TAURI_INTERNALS__" in window)
     { immediate: true },
   );
 // Complete the font measurement before xterm initializes its cell grid.
-document.fonts
-  .load('14px "JetBrains Mono"', "W")
-  .catch(() => {})
+Promise.allSettled(
+  [400, 700].map(weight => document.fonts.load(`${weight} 14px "JetBrains Mono"`, "W")),
+)
   .finally(() => createApp(App).mount("#app"));
 
 // Keep drops outside the SFTP destination from navigating the webview.
