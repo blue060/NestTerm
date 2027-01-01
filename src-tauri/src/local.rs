@@ -17,6 +17,7 @@ pub async fn local_terminal(
     serial: Option<(String, u32)>,
     line: Option<Line>,
     x11: Option<desktop::XDisplay>,
+    program: Option<String>,
     out: Channel<tauri::ipc::Response>,
 ) -> Result<()> {
     let (tx, rx) = sync_channel(512);
@@ -28,6 +29,23 @@ pub async fn local_terminal(
         let (mut cmd, _known) = if let Some(x) = x11 {
             let (cmd, d) = desktop::xterm(x)?;
             (cmd, Some(d))
+        } else if let Some(name) = program
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            let path = std::path::Path::new(name);
+            if name.contains(['\0', '\r', '\n'])
+                || name.starts_with(r"\\")
+                || name.starts_with("//")
+                || (!path.is_absolute()
+                    && !name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            {
+                return Err("请输入本地程序名或绝对路径，不支持命令参数".into());
+            }
+            (CommandBuilder::new(name), None)
         } else {
             (CommandBuilder::new_default_prog(), None)
         };
@@ -96,6 +114,35 @@ fn run(
     }
     let _ = child.wait();
     result
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires PowerShell 7"]
+fn windows_local_pwsh() {
+    let mut cmd = CommandBuilder::new("pwsh.exe");
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::WriteLine(('NestTerm-' + (6 * 7)))",
+    ]);
+    cmd.cwd(std::env::temp_dir());
+    let (tx, rx) = sync_channel(32);
+    let mut sender = Some(tx);
+    let mut bytes = Vec::new();
+    run(cmd, (80, 24), rx, |data| {
+        bytes.extend(data);
+        if String::from_utf8_lossy(&bytes).contains("NestTerm-42") {
+            sender.take();
+        } else if let Some(tx) = &sender {
+            tx.send(Cmd::Ack).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("NestTerm-42"));
 }
 
 #[cfg(all(test, unix))]

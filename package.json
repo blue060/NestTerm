@@ -1,6 +1,6 @@
 {
   "name": "nestterm",
-  "version": "0.19.2",
+  "version": "0.19.3",
   "description": "",
   "scripts": {
     "test": "vitest run && cargo test --offline --manifest-path src-tauri/Cargo.toml && python3 tests/ssh.py && python3 tests/sftp.py && python3 tests/auth.py && python3 tests/metrics.py && python3 tests/route.py && python3 tests/x11.py && python3 tests/storage.py",

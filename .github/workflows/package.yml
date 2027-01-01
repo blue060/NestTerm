@@ -41,6 +41,14 @@ jobs:
       - run: npm ci
       - run: npx vitest run
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - if: runner.os == 'Windows'
+        name: Verify PowerShell PTY and imported password in Credential Manager
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:TN_TEST_ID = [guid]::NewGuid().ToString()
+          $env:TN_TEST_SECRET = [guid]::NewGuid().ToString()
+          cargo test --locked --manifest-path src-tauri/Cargo.toml windows_ -- --ignored --test-threads=1
       - if: runner.os == 'macOS'
         run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
       - run: npm run tauri build -- --ci --bundles ${{ matrix.bundles }}

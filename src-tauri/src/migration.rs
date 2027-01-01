@@ -3,17 +3,34 @@ use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyInit};
 use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Entry {
+    #[serde(default)]
     id: String,
+    #[serde(default)]
     parent_id: String,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
     host: String,
+    #[serde(default, alias = "user")]
     username: String,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
     port: u16,
+    #[serde(default)]
     protocol: String,
     authentication: Option<Authentication>,
+}
+impl Drop for Entry {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,7 +83,7 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
         } else {
             items.push(Imported {
                 password: auth
-                    .filter(|a| a.kind == "Password" && !a.password.is_empty())
+                    .filter(|a| a.kind.eq_ignore_ascii_case("Password") && !a.password.is_empty())
                     .map(|a| Zeroizing::new(a.password.clone())),
                 name: if name.trim().is_empty() {
                     host.trim()
@@ -81,7 +98,14 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
             });
         }
     };
-    if text.starts_with('{') {
+    if text.starts_with('[') || text.starts_with('{') {
+        let wrapped;
+        let text = if text.starts_with('[') {
+            wrapped = Zeroizing::new(format!(r#"{{"hosts":{text}}}"#));
+            wrapped.as_str()
+        } else {
+            text
+        };
         #[derive(Deserialize)]
         struct Envelope {
             #[serde(default)]
@@ -133,14 +157,26 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
                 parent = &folder.parent_id;
             }
             path.reverse();
+            let plain = Authentication {
+                kind: "Password".into(),
+                password: row.password.clone(),
+            };
             add(
                 &row.name,
                 &row.host,
                 &row.username,
                 row.port,
-                path.join("/"),
-                &row.protocol,
-                row.authentication.as_ref(),
+                if path.is_empty() {
+                    row.group.clone()
+                } else {
+                    path.join("/")
+                },
+                if row.protocol.is_empty() {
+                    "SSH"
+                } else {
+                    &row.protocol
+                },
+                row.authentication.as_ref().or(Some(&plain)),
             );
         }
     } else {
@@ -231,15 +267,22 @@ pub async fn export_addresses(data: String) -> Result<bool> {
 }
 
 #[tauri::command]
-pub async fn import_termora(text: String, password: String) -> Result<(Vec<Imported>, usize)> {
+pub async fn import_termora(
+    text: String,
+    password: String,
+) -> Result<(Vec<Imported>, usize, usize)> {
     let text = Zeroizing::new(text);
     let password = Zeroizing::new(password);
     if text.len() > 8 * 1024 * 1024 {
         return Err("文件超过 8 MiB".into());
     }
-    tauri::async_runtime::spawn_blocking(move || parse(&text, &password))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let (items, skipped) = parse(&text, &password)?;
+        let available = items.iter().filter(|row| row.password.is_some()).count();
+        Ok((items, skipped, available))
+    })
+    .await
+    .map_err(err)?
 }
 
 #[test]
@@ -252,6 +295,16 @@ fn encrypted_export() {
 
 #[test]
 fn groups_and_csv() {
+    let raw = r#"[{"user":"demo","host":"localhost","group":"dev","port":22,"password":"fixture-password"}]"#;
+    let (items, _) = parse(raw, "").unwrap();
+    assert_eq!(
+        items[0].password.as_ref().unwrap().as_str(),
+        "fixture-password"
+    );
+    assert_eq!(items[0].group, "dev");
+    assert!(!serde_json::to_string(&items)
+        .unwrap()
+        .contains("fixture-password"));
     let data = r#"{"hosts":[{"name":"子","protocol":"Folder","id":"2","parentId":"1"},{"protocol":"SSH","parentId":"2","host":"localhost","port":22,"username":"demo","authentication":{"type":"Password","password":"test-only"}},{"name":"组","protocol":"Folder","id":"1"},{"protocol":"Local"}]}"#;
     let (hosts, skipped) = parse(data, "").unwrap();
     assert_eq!(hosts[0].password.as_ref().unwrap().as_str(), "test-only");

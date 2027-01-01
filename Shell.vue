@@ -17,6 +17,7 @@ const props = defineProps<{
   tab: {
     sid: string;
     local?: boolean;
+    localProgram?: string;
     x11?: object;
     device?: string;
     baud?: number;
@@ -257,6 +258,7 @@ async function connect(retry: boolean) {
       id,
       out,
       x11: props.tab.x11,
+      program: props.tab.protocol === "本地终端" ? props.tab.localProgram : null,
       line:
         props.tab.protocol === "串口"
           ? {

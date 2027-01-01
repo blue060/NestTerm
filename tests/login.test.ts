@@ -6,6 +6,81 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke:(op:string,...args:unknown[])=>op==="storage_restore"?Promise.resolve([]):invoke(op,...args) }));
 vi.mock("../Files.vue", () => ({ default: { template: "<div>files</div>" } }));
 vi.mock("../Shell.vue", () => ({ default: { template: "<div>shell</div>" } }));
+test("JSON password import goes from fingerprint confirmation to stored authentication", async () => {
+  localStorage.clear();
+  const entry = {host:"localhost",user:"demo",name:"demo",group:"",port:22};
+  invoke.mockReset().mockImplementation(async (cmd, args) => {
+    if (cmd === "import_termora") return [[entry], 0, 1];
+    if (cmd === "import_passwords") return [[args.targets[0].id], 0];
+    if (cmd === "probe") return "fixture-pin";
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(App);
+  app.mount(root);
+  const click = async (selector: string, label = "") => {
+    Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
+      .find(button => button.textContent?.includes(label))!.click();
+    await nextTick();
+  };
+  try {
+    await click(".prefs");
+    await click(".categories button", "同步");
+    const input = root.querySelector<HTMLInputElement>("input[type=file]")!;
+    const text = JSON.stringify([{...entry,password:"fixture-only"}]);
+    Object.defineProperty(input, "files", { value: [{name:"hosts.json",size:text.length,text:async()=>text}] });
+    input.dispatchEvent(new Event("change"));
+    await nextTick();
+    await click("button", "导入并保存密码");
+    await vi.waitFor(() => expect(JSON.parse(localStorage.hosts)[0].stored).toBe(true));
+    expect(localStorage.hosts).not.toContain("fixture-only");
+    root.querySelector(".preferences")!.dispatchEvent(new Event("submit",{cancelable:true}));
+    await nextTick();
+    await click(".tree-body .row button");
+    await vi.waitFor(() => expect(root.textContent).toContain("fixture-pin"));
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "authenticate")).toBe(false);
+    await click("button","已核对");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("authenticate",expect.objectContaining({source:"stored",password:""})));
+  } finally {
+    app.unmount();
+    root.remove();
+  }
+});
+
+test("terminal page saves and opens a local program without probing SSH", async () => {
+  localStorage.clear();
+  invoke.mockReset().mockResolvedValue(undefined);
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(App);
+  app.mount(root);
+  try {
+    root.querySelector<HTMLButtonElement>(".add-icon")!.click();
+    await nextTick();
+    Array.from(root.querySelectorAll<HTMLButtonElement>(".host-layout .categories button"))
+      .find(button => button.textContent === "终端")!.click();
+    await nextTick();
+    const protocol = root.querySelector<HTMLSelectElement>(".host-page select")!;
+    protocol.value = "本地终端";
+    protocol.dispatchEvent(new Event("change"));
+    await nextTick();
+    const program = root.querySelector<HTMLInputElement>(".host-page input")!;
+    program.value = "pwsh.exe";
+    program.dispatchEvent(new Event("input"));
+    expect(root.textContent).not.toContain("测试连接");
+    root.querySelector<HTMLButtonElement>(".host-end .primary")!.click();
+    await nextTick();
+    expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({ local: true, localProgram: "pwsh.exe", stored: false });
+    root.querySelector<HTMLButtonElement>(".tree-body .row button")!.click();
+    await nextTick();
+    expect(root.querySelector(".session-tab")?.textContent).toContain("pwsh.exe");
+    expect(invoke.mock.calls.some(([cmd]) => ["authenticate","probe","save_credential"].includes(cmd))).toBe(false);
+  } finally {
+    app.unmount();
+    root.remove();
+  }
+});
+
 test("legacy host, opt-in storage, SFTP reuses stored choice and editing identity forgets old entry", async () => {
   localStorage.hosts = JSON.stringify([
     {

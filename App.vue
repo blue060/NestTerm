@@ -121,6 +121,7 @@ const blank = {
   parity: "none",
   flow: "none",
   local: false,
+  localProgram: "",
   protocol: "SSH",
   note: "",
   remoteDir: "",
@@ -139,6 +140,7 @@ const blank = {
   id: "",
 };
 type Host = typeof blank;
+const remoteHost = (host: Host) => host.protocol !== "串口" && host.protocol !== "本地终端";
 const hosts = ref<Host[]>(
     JSON.parse(localStorage.hosts || "[]").map((h: Host) => ({
       ...blank,
@@ -256,7 +258,7 @@ function profile(h: Host, seen = new Set<string>()): Route {
   if (h.jumpId) {
     seen.add(h.id);
     const gateway = hosts.value.find(
-      (g) => g.id === h.jumpId && g.protocol !== "串口",
+      (g) => g.id === h.jumpId && remoteHost(g),
     );
     node.jump =
       gateway && !seen.has(gateway.id) && seen.size <= 5
@@ -275,7 +277,7 @@ function checkJump(h: Host) {
   return true;
 }
 function chainAllowed(h: Host) {
-  if (h.protocol === "串口" || h.interactive) return false;
+  if (!remoteHost(h) || h.interactive) return false;
   const seen = new Set([draft.value.id]);
   let current: Host | undefined = h;
   while (current) {
@@ -293,16 +295,24 @@ async function forget(h: Host) {
   h.stored = false;
   draft.value.stored = false;
 }
-const storeOnSave=computed(()=>!!password.value && !draft.value.interactive && draft.value.protocol!=="串口")
+const localEditor = computed(() => draft.value.protocol === "本地终端");
+const storeOnSave=computed(()=>!!password.value && !draft.value.interactive && remoteHost(draft.value))
 async function update(action: "save" | "forget" | "delete", saveSecret=false) {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    const h = draft.value;
-    if (action === "save" && proxyPassword.value)
+    let h = draft.value;
+    if (action === "save" && !localEditor.value && proxyPassword.value)
       throw "请先将代理密码存入钥匙串或清空密码框";
-    if (action === "save" && h.protocol === "串口") {
+    if (action === "save" && localEditor.value) {
+      if (/[\r\n\0]/.test(h.localProgram)) throw "请输入单个本地程序名称或路径";
+      h = {
+        ...blank, id: h.id, name: h.name.trim() || h.localProgram || "本地终端",
+        local: true, protocol: "本地终端", host: "本机", localProgram: h.localProgram,
+        group: h.group, tags: h.tags, favorite: h.favorite, note: h.note, historyLines: h.historyLines,
+      };
+    } else if (action === "save" && h.protocol === "串口") {
       if (!h.device) throw "请选择串口设备";
       h.name ||= h.device;
       h.host = h.device;
@@ -344,7 +354,7 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
     if (action === "save" && !checkJump(h))
       throw "请先验证跳板机并保存凭据或配置无口令私钥";
     if (
-      (action === "delete" || h.interactive || h.protocol === "串口") &&
+      (action === "delete" || h.interactive || !remoteHost(h)) &&
       hosts.value.some((x) => x.jumpId === h.id && !!h.id)
     )
       throw "其他主机正在使用该跳板机，请先移除关联";
@@ -696,6 +706,17 @@ async function proxySecret(remove: boolean) {
     busy.value = false;
   }
 }
+function changeProtocol() {
+  const h = draft.value;
+  error.value = password.value = proxyPassword.value = challenge.value = tested.value = "";
+  h.local = h.protocol === "本地终端";
+  if (h.local && !h.localProgram && /^(?:pwsh|powershell|cmd)(?:\.exe)?$/i.test(h.startup.trim())) {
+    h.localProgram = h.startup.trim();
+    h.startup = "";
+  }
+  if (!h.local && h.host === "本机" && !h.user) h.host = "";
+  if (h.protocol === "串口") pane.value = "串口";
+}
 function edit(h = blank) {
   pane.value = "属性";
   password.value = "";
@@ -760,8 +781,8 @@ async function open(
     openX(h, kind);
     return;
   }
-  if (h.local || h.protocol === "串口") {
-    openLocal(kind, h.protocol === "串口" ? h : undefined);
+  if (h.local || !remoteHost(h)) {
+    openLocal(kind, remoteHost(h) ? undefined : h);
     return;
   }
   if ("sid" in h) {
@@ -1201,7 +1222,7 @@ const pages = [
   ["关于", Info],
 ] as const;
 const securityQuery=ref("")
-const securityHosts=computed(()=>hosts.value.filter(h=>h.protocol!=="串口"&&
+const securityHosts=computed(()=>hosts.value.filter(h=>remoteHost(h)&&
   [h.name,h.group,h.user,h.host].some(v=>v?.toLowerCase().includes(securityQuery.value.trim().toLowerCase()))))
 const fixedCredentialHelper=ref(false)
 watch(section, async page=>{
@@ -1271,7 +1292,7 @@ function renameHost(){
 function hostMenu(e: MouseEvent, h: Host) {
   showMenu(e, [
     { label: "连接终端", icon: SquareTerminal, run: () => open(h, false) },
-    ...(h.protocol === "串口"
+    ...(!remoteHost(h)
       ? []
       : [
           {
@@ -1280,7 +1301,7 @@ function hostMenu(e: MouseEvent, h: Host) {
             run: () => openX(h),
           },
         ]),
-    ...(h.protocol === "串口"
+    ...(!remoteHost(h)
       ? []
       : [{ label: "打开 SFTP", icon: FolderOpen, run: () => open(h, true) }]),
     {
@@ -1527,16 +1548,16 @@ const knownPaths = computed(() =>
     ]),
   ),
 );
-function openLocal(kind: Action = "normal", serial?: Host) {
+function openLocal(kind: Action = "normal", preset?: Host) {
   const sid = crypto.randomUUID();
   tabs.value.push({
     ...blank,
     name: "本地终端",
     host: "本机",
-    ...(serial ? hostFields(serial) : {}),
+    ...(preset ? hostFields(preset) : {}),
     local: true,
     sid,
-    owner: serial ? JSON.stringify(profile(serial)) : "local",
+    owner: preset ? JSON.stringify(profile(preset)) : "local",
     retry: null,
     files: false,
   });
@@ -1699,7 +1720,7 @@ const choices = computed(() => {
         },
       })),
     ...hosts.value
-      .filter((h) => !files || h.protocol !== "串口")
+      .filter((h) => !files || remoteHost(h))
       .map((h) => ({
         name: h.name,
         extra: [h.host, h.group, h.tags, h.user].join(" "),
@@ -1755,7 +1776,7 @@ const resumeDefault = ref(localStorage.resumeDefault === "true"),
 watch(resumeDefault, (v) => (localStorage.resumeDefault = String(v)));
 function addresses() {
   return hosts.value
-    .filter((h) => h.protocol !== "串口")
+    .filter(remoteHost)
     .map(({ name, host, port, user, group }) => ({
       name,
       host,
@@ -1765,7 +1786,7 @@ function addresses() {
     }));
 }
 function syncAddresses(rows: Address[]) {
-  const local = hosts.value.filter((h) => h.protocol !== "串口");
+  const local = hosts.value.filter(remoteHost);
   const byId = new Map(local.map((h) => [addressId(h), h]));
   const keys = new Set(rows.map(addressId));
   const deleted = local.filter((h) => !keys.has(addressId(h)));
@@ -1786,7 +1807,7 @@ function syncAddresses(rows: Address[]) {
     ...(byId.get(addressId(r)) || { ...blank, id: crypto.randomUUID() }),
     ...r,
   }));
-  hosts.value = [...next, ...hosts.value.filter((h) => h.protocol === "串口")];
+  hosts.value = [...next, ...hosts.value.filter((h) => !remoteHost(h))];
 }
 const migrationFile = ref<File>();
 const migrationPassword = ref("");
@@ -1794,7 +1815,7 @@ const importing = ref(false);
 function chooseMigration(event: Event) {
   migrationFile.value = (event.target as HTMLInputElement).files?.[0];
   (event.target as HTMLInputElement).value = "";
-  withPasswords.value = false;
+  withPasswords.value = !!migrationFile.value?.name.toLowerCase().endsWith(".json");
   migrationPassword.value = "";
   syncMsg.value = "";
 }
@@ -1806,25 +1827,25 @@ async function importTermora() {
     if (file.size > 8 * 1024 * 1024) throw Error("文件超过 8 MiB");
     const text = (await file.text()).trim();
     const password = migrationPassword.value.trim();
-    const [items, skipped]: [Address[], number] = text.startsWith("[")
-      ? [JSON.parse(text), 0]
-      : await invoke("import_termora", { text, password });
+    const [items, skipped, available] = await invoke<[Address[], number, number]>("import_termora", { text, password });
     const before = hosts.value.length;
     mergeHosts(items);
     syncMsg.value += "，重复 " + (items.length - hosts.value.length + before) +
       " 台，非 SSH 或信息不全 " + skipped + " 台";
-    if (withPasswords.value && text.startsWith("{")) {
+    if (!available) syncMsg.value += "。未找到 SSH 登录密码，连接时需手动认证";
+    else if (!withPasswords.value) syncMsg.value += "。已选择仅导入地址，未保存密码";
+    else {
       const keys = new Set(items.map(addressId));
       const targets = hosts.value.filter(h => keys.has(addressId(h)) && !h.stored &&
-        !h.keyPath && !h.interactive && h.protocol === "SSH").map(h => direct(h));
+        !h.keyPath && !h.interactive && remoteHost(h)).map(h => direct(h));
       if (targets.length) {
         const [saved, failed] = await invoke<[string[], number]>("import_passwords", { text, password, targets });
         const ids = new Set(saved);
         for (const host of hosts.value) {
           if (ids.has(host.id) && targets.some(t => t.id === host.id && addressId(t) === addressId(host))) host.stored = true;
         }
-        syncMsg.value += "，保存密码 " + saved.length + " 个" + (failed ? "，保存失败 " + failed + " 个，请检查系统凭据权限" : "");
-      }
+        syncMsg.value += "，文件含 " + available + " 个密码，已保存 " + saved.length + " 个" + (failed ? "，保存失败 " + failed + " 个，请检查系统凭据权限" : "");
+      } else syncMsg.value += "。已有凭据或使用其他认证方式，未覆盖";
     }
     migrationFile.value = undefined;
   } catch (error) {
@@ -2081,12 +2102,12 @@ function mergeHosts(list: unknown[]) {
             /><SquareTerminal v-else class="host-symbol" /><span
               >{{ h.name
               }}<sub
-                >{{ h.protocol === "串口" ? h.device : h.user + "@" + h.host
+                >{{ h.local ? h.localProgram || "系统默认 Shell" : h.protocol === "串口" ? h.device : h.user + "@" + h.host
                 }}{{ h.tags ? " · " + h.tags : "" }}</sub
               ></span
             ></button
           ><button
-            v-if="h.protocol !== '串口'"
+            v-if="remoteHost(h)"
             title="SFTP 文件管理"
             @click="open(h, true)"
           >
@@ -2104,7 +2125,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.2</small>
+      <Settings2 />偏好设置<small>v0.19.3</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2660,12 +2681,12 @@ function mergeHosts(list: unknown[]) {
             <b>{{ migrationFile.name }}</b>
             <input v-model="migrationPassword" type="password" autocomplete="off" :disabled="importing"
               placeholder="Termora 导出密码（未加密请留空）" @keydown.enter.prevent="importTermora" />
-            <label class="choice"><input type="checkbox" v-model="withPasswords" :disabled="importing" />
+            <label v-if="!migrationFile.name.toLowerCase().endsWith('.csv')" class="choice"><input type="checkbox" v-model="withPasswords" :disabled="importing" />
               同时将 SSH 密码保存到{{ vaultName }}</label>
             <small>仅导入可信文件。已有密码不会覆盖，不导入私钥或主机指纹。</small>
             <div class="tools-row">
               <button type="button" :disabled="importing" @click="migrationFile=undefined; migrationPassword=''">取消</button>
-              <button type="button" class="primary" :disabled="importing" @click="importTermora">{{ importing ? "正在导入…" : "确认导入" }}</button>
+              <button type="button" class="primary" :disabled="importing" @click="importTermora">{{ importing ? "正在导入…" : withPasswords ? "导入并保存密码" : "仅导入地址" }}</button>
             </div>
           </template>
           <small v-if="syncMsg" role="status">{{ syncMsg }}</small>
@@ -2692,7 +2713,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.2</b
+          <b>NestTerm 0.19.3</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small
@@ -2811,7 +2832,7 @@ function mergeHosts(list: unknown[]) {
             <div class="categories">
               <button
                 type="button"
-                v-for="[name, icon] in hostPages"
+                v-for="[name, icon] in hostPages.filter(([label]) => !localEditor || label === '属性' || label === '终端')"
                 :aria-pressed="pane === name"
                 @click="pane = name"
               >
@@ -2826,14 +2847,18 @@ function mergeHosts(list: unknown[]) {
                     placeholder="默认使用主机地址"
                 /></label>
                 <label
-                  >协议<select v-model="draft.protocol">
+                  >协议<select v-model="draft.protocol" @change="changeProtocol">
                     <option>SSH</option>
+                    <option>本地终端</option>
                     <option>SFTP</option>
                     <option>串口</option>
                   </select></label
                 >
+                <button v-if="localEditor" type="button" @click="pane='终端'">
+                  {{ draft.localProgram || "系统默认 Shell" }} ›
+                </button>
                 <button
-                  v-if="draft.protocol === '串口'"
+                  v-else-if="draft.protocol === '串口'"
                   type="button"
                   @click="pane = '串口'"
                 >
@@ -3065,14 +3090,22 @@ function mergeHosts(list: unknown[]) {
                     v-model.number="draft.targetPort" /></label
                 ><small>登录后在终端的端口转发面板中手动启动。</small></template
               >
-              <template v-else-if="pane === '终端'"
-                ><label
+              <template v-else-if="pane === '终端'">
+                <label>会话类型<select v-model="draft.protocol" @change="changeProtocol">
+                  <option>本地终端</option><option>SSH</option><option>SFTP</option><option>串口</option>
+                </select></label>
+                <label
                   >回滚行数<select v-model="draft.historyLines">
                     <option v-for="n in [1000, 5000, 10000, 20000]" :value="n">
                       {{ n }}
                     </option>
                   </select></label
                 >
+                <template v-if="localEditor">
+                  <label>启动程序<input v-model.trim="draft.localProgram" placeholder="例如 pwsh.exe 或 /bin/zsh" /></label>
+                  <small>留空使用系统默认 Shell。只填程序名称或完整路径，不带参数。无需 SSH 账号和密码。</small>
+                </template>
+                <template v-else>
                 <label
                   >保活间隔<input
                     type="number"
@@ -3149,9 +3182,9 @@ function mergeHosts(list: unknown[]) {
                 </div>
                 <small
                   >保活单位为秒。环境变量需服务端允许。首次手动打开 SSH
-                  终端时执行启动命令，恢复和自动重连不会重放。请勿填写密码。</small
-                ></template
-              >
+                  终端时执行启动命令，恢复和自动重连不会重放。请勿填写密码。</small>
+                </template>
+              </template>
               <label v-else
                 >远程目录<input
                   v-model.trim="draft.remoteDir"
@@ -3163,7 +3196,7 @@ function mergeHosts(list: unknown[]) {
             <span v-if="challenge">请核对主机指纹 {{ challenge }}</span
             ><span v-else>{{ tested }}</span>
             <button type="button" @click="cancel">取消</button
-            ><button type="button" @click="testConnection">
+            ><button v-if="!localEditor" type="button" @click="testConnection">
               {{ challenge ? "信任并测试" : "测试连接" }}</button
             ><button class="primary" :class="{'save-credential':storeOnSave}">{{storeOnSave?(challenge?'信任并验证保存':'验证并保存凭据'):'确认'}}</button>
           </div>

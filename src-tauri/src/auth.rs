@@ -175,6 +175,36 @@ pub async fn authenticate(
     state.lock().map_err(err)?.insert(id, session);
     Ok(())
 }
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires isolated Windows credential store"]
+fn windows_password_import() {
+    let p = Profile {
+        proxy: None,
+        jump: None,
+        id: std::env::var("TN_TEST_ID").unwrap(),
+        host: "127.0.0.1".into(),
+        port: 22,
+        user: "fixture".into(),
+        key_path: String::new(),
+        pin: String::new(),
+    };
+    let secret = std::env::var("TN_TEST_SECRET").unwrap();
+    let text = serde_json::json!({"hosts":[{"protocol":"SSH","host":"127.0.0.1",
+        "username":"fixture","port":22,"authentication":{"type":"Password","password":secret}}]});
+    let entry = p.imported_entry().unwrap();
+    assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+    let result = tauri::async_runtime::block_on(crate::migration::import_passwords(
+        text.to_string(),
+        String::new(),
+        vec![p.clone()],
+    ));
+    let read = entry.get_password();
+    entry.delete_credential().unwrap();
+    assert_eq!(result.unwrap(), (vec![p.id], 0));
+    assert!(read.unwrap() == secret);
+}
+
 #[tauri::command]
 pub async fn forget(profile: Profile) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || profile.forget())
