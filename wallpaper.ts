@@ -1,6 +1,6 @@
 import { ref, watchEffect } from "vue";
 import { openDB } from "idb";
-import { look } from "./appearance";
+import { look, terminalWallpaper } from "./appearance";
 if (look.wall === "mist") look.wall="cottage";
 export const motion = ref(false);
 export const wallpaper = ref(""),
@@ -118,7 +118,7 @@ watchEffect(() => {
     "--feather",
     Math.min(50, Math.max(0, look.feather)) + "%",
   );
-  root.dataset.wallTerminal = String(look.wallTerminal);
+  root.dataset.wallTerminal = String(terminalWallpaper.value);
   root.style.setProperty(
     "--wall-url",
     wallpaper.value && !motion.value

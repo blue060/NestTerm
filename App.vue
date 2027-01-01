@@ -439,7 +439,18 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
 const tree = ref<Tree>("");
 let parked: Tree = "";
 const ids = computed(() => leaves(tree.value));
-const layout = computed(() => geometry(tree.value));
+const stage = ref<HTMLElement>();
+const stageSize = ref({width:0, height:0});
+watch(stage, (element, _, onCleanup) => {
+  if (!element || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(([entry]) => {
+    const {width, height} = entry.contentRect;
+    if (width && height) stageSize.value = {width, height};
+  });
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+}, {flush:"post"});
+const layout = computed(() => geometry(tree.value, stageSize.value.width, stageSize.value.height));
 function replacePane(old: string, id: string) {
   tree.value = mapTree(tree.value, (k) =>
     k === old ? id : k === id ? old : k,
@@ -553,8 +564,8 @@ function resize(
   };
   target.onlostpointercapture = () => (target.onpointermove = null);
 }
-function nudge(node: Branch, n: number) {
-  node.ratio = Math.max(10, Math.min(90, node.ratio + n));
+function nudge(bar: ReturnType<typeof geometry>["bars"][number], n: number) {
+  bar.node.ratio = Math.max(10, Math.min(90, bar.ratio + n));
 }
 type Snapshot = {
   layout?: Tree;
@@ -2208,7 +2219,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.4</small>
+      <Settings2 />偏好设置<small>v0.19.5</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2385,7 +2396,7 @@ function mergeHosts(list: unknown[]) {
       class="workspace"
       :class="{ vertical, hasDock: !!docked }"
     >
-      <div class="stage">
+      <div class="stage" ref="stage">
         <template v-for="t in tabs" :key="t.sid">
           <div
             v-if="t.locked"
@@ -2432,13 +2443,13 @@ function mergeHosts(list: unknown[]) {
           :key="bar.path"
           class="divider"
           :style="bar.style"
-          :title="'拖动调整分屏 · 双击等分 ' + Math.round(bar.node.ratio) + '%'"
+          :title="'拖动调整分屏 · 双击等分 ' + Math.round(bar.ratio) + '%'"
           @pointerdown="resize($event, bar)"
           @dblclick="bar.node.ratio = 50"
-          @keydown.up.prevent="nudge(bar.node, -5)"
-          @keydown.down.prevent="nudge(bar.node, 5)"
-          @keydown.left.prevent="nudge(bar.node, -5)"
-          @keydown.right.prevent="nudge(bar.node, 5)"
+          @keydown.up.prevent="nudge(bar, -5)"
+          @keydown.down.prevent="nudge(bar, 5)"
+          @keydown.left.prevent="nudge(bar, -5)"
+          @keydown.right.prevent="nudge(bar, 5)"
         ></button>
       </div>
     </div>
@@ -2490,18 +2501,18 @@ function mergeHosts(list: unknown[]) {
         </button>
         <span class="sep"></span>
       </template>
-      <Network />{{ tabs.length }} 个会话 <span class="sep"></span><Server />{{
-        hosts.length
-      }}
-      台主机 <span class="push"></span>
-      <template v-if="primary?.remoteKind">{{primary.name}}</template><template v-else-if="primary?.local"
-        ><Terminal />{{ primary.device || "本地终端" }}</template
-      ><template v-else-if="primary"
-        ><LockKeyhole />{{ primary.files ? "SFTP" : "SSH"
-        }}<span class="sep"></span>{{ primary.user }}@{{ primary.host }}:{{
-          primary.port
-        }}</template
-      >
+      <span class="status-count"><Network />{{ tabs.length }} 个会话</span>
+      <span class="status-count"><Server />{{ hosts.length }} 台主机</span>
+      <span class="push"></span>
+      <span v-if="primary?.remoteKind" class="status-host" :title="primary.name">{{primary.name}}</span>
+      <template v-else-if="primary?.local">
+        <Terminal /><span class="status-host" :title="primary.name">{{ primary.device || primary.name }}</span>
+      </template>
+      <template v-else-if="primary">
+        <LockKeyhole />{{ primary.files ? "SFTP" : "SSH" }}
+        <span class="sep"></span>
+        <span class="status-host" :title="primary.user + '@' + primary.host + ':' + primary.port">{{ primary.user }}@{{ primary.host }}:{{ primary.port }}</span>
+      </template>
       <template v-else
         ><button
           @click="
@@ -2640,7 +2651,8 @@ function mergeHosts(list: unknown[]) {
                 ui: defaults.ui,
                 interfaceSize: 13,
                 wall: 'none',
-                wallTerminal: true,
+                wallTerminal: defaults.wallTerminal,
+                darkTerminalWallpaper: defaults.darkTerminalWallpaper,
                 fit: 'cover',
                 opacity: 26,
                 weight: defaults.weight,
@@ -2796,7 +2808,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.4</b
+          <b>NestTerm 0.19.5</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small

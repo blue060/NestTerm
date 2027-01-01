@@ -204,7 +204,10 @@
       if (cmd === "local_terminal") {
         localStarts++;
         args.out.onmessage(
-          new TextEncoder().encode("Local fixture ERROR WARN SUCCESS").buffer,
+          new TextEncoder().encode(
+            "\r\n".repeat(args.size[1]) +
+            "demo:/opt$ ls\r\n\x1b[1;34m1panel\tSubLedger\r\n3x-ui\tcodex\x1b[0m\r\nLocal fixture ERROR WARN SUCCESS"
+          ).buffer,
         );
         return new Promise(() => {});
       }
@@ -361,6 +364,23 @@
       return;
     }
     await until(() => resumed);
+    async function checkGrid(phase) {
+      await wait(220);
+      const visible = all(".stage > .terminal").filter(t => t.clientWidth);
+      if (!visible.length) throw Error("missing terminal " + phase);
+      for (const pane of visible) {
+        const box = pane.querySelector(".terminal-grid").getBoundingClientRect();
+        const screen = pane.querySelector(".xterm-screen").getBoundingClientRect();
+        if (!screen.height || screen.bottom > box.bottom + 0.5 || screen.right > box.right + 0.5 ||
+            box.bottom - screen.bottom > 68 || box.right - screen.right > 45)
+          throw Error(phase + " grid " + JSON.stringify([box.width,box.height,screen.width,screen.height]));
+        for (const bar of pane.querySelectorAll(".bar,.findbar"))
+          if (bar.scrollWidth > bar.clientWidth + 1) throw Error(phase + " toolbar clipped");
+      }
+      const footer = document.querySelector("footer");
+      if (footer.scrollWidth > footer.clientWidth + 1 || footer.getBoundingClientRect().bottom > innerHeight + 1)
+        throw Error(phase + " footer clipped");
+    }
     if (!document.querySelector(".divider")?.title.includes("60%"))
       throw Error("split restoration");
     await wait(200);
@@ -412,6 +432,7 @@
     }
     if (all(".divider").length !== 3 || streams.length !== 4)
       throw Error("nested split remounted sessions");
+    await checkGrid("nested");
     document.querySelector('button[title^="左右分屏"]').click();
     await wait(35);
     document.querySelector('button[title^="左右分屏"]').click();
@@ -428,6 +449,17 @@
       document.querySelector(".vitals")?.textContent.includes("23.0%"),
     );
     if(!document.querySelector("main > .vitals + footer"))throw Error("monitor placement");
+    await checkGrid("monitor with SFTP");
+    const address = document.querySelector("footer .status-host");
+    const original = address.textContent;
+    address.textContent = "fixture@" + "long-address-".repeat(30);
+    await checkGrid("long address");
+    address.textContent = original;
+    click("搜索终端");
+    await until(() => document.querySelector(".findbar input"));
+    await checkGrid("search in split");
+    click("关闭搜索");
+    await wait(30);
     document.documentElement.dataset.wall="apricot";
     if(getComputedStyle(document.querySelector(".vitals")).backgroundColor!=="rgba(0, 0, 0, 0)")throw Error("monitor blocks background");
     document.documentElement.dataset.wall="none";
@@ -486,10 +518,16 @@
     await until(() => document.querySelector(".preferences"));
     const theme = document.querySelector(".look select");
     if (theme.options.length !== 27) throw Error("palette count");
-    for (const name of ["GitHub Light", "Dracula", "Graphite"]) {
+    for (const name of ["GitHub Dark", "Octocat Dark", "GitHub Light", "Dracula", "Graphite"]) {
       theme.value = name;
       theme.dispatchEvent(new Event("change"));
       await wait(45);
+      if (name.endsWith(" Dark")) {
+        document.documentElement.dataset.wall = "london";
+        if (getComputedStyle(document.querySelector(".shell")).backgroundColor !== "rgb(16, 18, 22)")
+          throw Error("wallpaper changed terminal background");
+        document.documentElement.dataset.wall = "none";
+      }
       if (
         document.querySelector(".shell").style.background !==
         getComputedStyle(document.documentElement)
@@ -623,9 +661,10 @@
     categories[1].click();
     await until(() => document.querySelector(".preview"));
     const size = all(".look select")[1];
-    for (const pt of [18, 14]) {
+    for (const pt of [18, 32, 14]) {
       size.value = String(pt);
       size.dispatchEvent(new Event("change"));
+      await checkGrid("font " + pt);
       await wait(50);
       if (document.querySelector(".preview").style.fontSize !== pt + "px")
         throw Error("font size");
@@ -641,6 +680,7 @@
       }),
     );
     await until(() => document.querySelector(".snippets"));
+    await checkGrid("commands");
     const custom = document.querySelector(".sendline input");
     custom.value = "ls -lah";
     custom.dispatchEvent(new Event("input"));
@@ -814,8 +854,9 @@
           .getBoundingClientRect();
         return (
           screen.width <= 0 ||
-          screen.width > box.width + 1 ||
-          screen.height > box.height + 1 ||
+          screen.right > box.right - 11 ||
+          screen.bottom > box.bottom - 11 ||
+          screen.bottom > document.querySelector("footer").getBoundingClientRect().top - 11 ||
           screen.width < box.width - 65
         );
       })
@@ -840,6 +881,28 @@
     );
     if (localStorage.workspace.includes('"owner":"local"'))
       throw Error("local process restored");
+    const localRows = () => Array.from(all(".terminal").at(-1).querySelectorAll(".xterm-rows > div"));
+    await until(() => localRows().some(row => row.textContent.includes("SUCCESS")));
+    const last = localRows().slice(-4);
+    const column = (row, text) => {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const index = walker.currentNode.textContent.indexOf(text);
+        if (index < 0) continue;
+        const range = document.createRange();
+        range.setStart(walker.currentNode, index);
+        range.setEnd(walker.currentNode, index + 1);
+        return range.getBoundingClientRect().left;
+      }
+      throw Error("column missing " + text);
+    };
+    if (Math.abs(column(last[1], "S") - column(last[2], "c")) > 1)
+      throw Error("tab stops misaligned");
+    if (!last[0].textContent.includes("ls") || !last[1].textContent.startsWith("1panel") ||
+        !last[2].textContent.startsWith("3x-ui") ||
+        last[3].getBoundingClientRect().bottom > document.querySelector("footer").getBoundingClientRect().top - 10)
+      throw Error("ls grid or last row clipped");
+    stats.lastRowVisible = true;
     const press = (label) => {
       const b = all(".studio button").find(
         (el) => el.textContent.trim() === label,

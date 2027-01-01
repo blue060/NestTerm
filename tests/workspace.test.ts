@@ -3,7 +3,7 @@ import { createApp, nextTick } from "vue";
 import { test, expect, vi, afterEach } from "vitest";
 import { live, deliver } from "../sessions";
 import CommandBar from "../CommandBar.vue";
-import { names, palette, look, options } from "../appearance";
+import { names, palette, look, options, terminalWallpaper } from "../appearance";
 const target = (name: string) => ({
   name,
   write: vi.fn(async (s: string) => {}),
@@ -80,6 +80,23 @@ test("broadcast starts unselected, sends only to checked sessions and closes on 
     root.remove();
   }
 });
+test("neutral terminal themes keep a solid background until wallpaper is explicitly enabled", () => {
+  const before = { ...look };
+  try {
+    Object.assign(look, { mode: "custom", wall: "london", wallTerminal: true });
+    for (const name of ["GitHub Dark", "Octocat Dark"]) {
+      look.name = name;
+      expect(options.value.theme).toMatchObject({background:"#101216", foreground:"#d9d9d9"});
+      expect(terminalWallpaper.value).toBe(false);
+    }
+    terminalWallpaper.value = true;
+    expect(terminalWallpaper.value).toBe(true);
+    terminalWallpaper.value = false;
+    look.name = "Night Owl";
+    expect(terminalWallpaper.value).toBe(true);
+  } finally { Object.assign(look, before); }
+});
+
 test("reference themes use the same window and terminal base colors", () => {
   expect(palette("Dracula")).toMatchObject({ background: "#282935", foreground: "#eaeaea" });
   expect(palette("Termius Dark").background).toBe("#141729");

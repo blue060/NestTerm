@@ -120,22 +120,38 @@ function scheduleFit() {
     else settle = window.setTimeout(fitNow, 80);
   });
 }
-let dirty = false,
-  lookTimer = 0;
+let dirty = false;
+let appliedLook = JSON.stringify(options.value);
 function applyLook() {
   if (!dirty || closed) return;
   dirty = false;
+  const next = JSON.stringify(options.value);
+  if (next === appliedLook) return;
+  appliedLook = next;
   previousWidth = 0;
   term.options = options.value;
-  scheduleFit();
+  fitVisible();
 }
 watch(options, () => {
   dirty = true;
-  clearTimeout(lookTimer);
+  // A hidden WebView pane cannot measure the new font until it is shown.
   if (props.visible) applyLook();
-  else lookTimer = window.setTimeout(applyLook, 160);
 });
-const observer = new ResizeObserver(scheduleFit);
+let screenWidth = 0, screenHeight = 0;
+const observer = new ResizeObserver((entries) => {
+  // Font or display scale can change the cells without resizing their parent.
+  if (closed || !props.visible) return;
+  for (const entry of entries) {
+    if (entry.target === box.value || !entry.contentRect.height) continue;
+    const { width, height } = entry.contentRect;
+    if (width !== screenWidth || height !== screenHeight) {
+      screenWidth = width;
+      screenHeight = height;
+      previousWidth = 0;
+    }
+  }
+  scheduleFit();
+});
 watch(
   () => [props.visible, props.primary],
   async ([visible]) => {
@@ -146,6 +162,7 @@ watch(
     }
     if (visible) {
       await nextTick();
+      if (closed || !props.visible) return;
       if (!previousWidth && !lastFit) lastFit = performance.now();
       applyLook();
       if (finding.value && query.value) find(false, true);
@@ -206,11 +223,15 @@ async function connect(retry: boolean) {
     status.value = "重新连接中";
   }
   const current = id;
+  const initialSize = [term.cols, term.rows];
   const out = new Channel<ArrayBuffer>();
   out.onmessage = (bytes) => {
     if (closed || current !== id) return;
     if (!ready) {
       ready = true;
+      // The pane can be resized while the PTY is opening.
+      if (initialSize[0] !== term.cols || initialSize[1] !== term.rows)
+        void send({ size: [term.cols, term.rows] }, current);
       live.set(props.tab.sid, {
         logger,
         search: showSearch,
@@ -278,7 +299,7 @@ async function connect(retry: boolean) {
         steps: retry ? [] : props.tab.steps || [],
         startup: retry ? "" : props.tab.startup || "",
       },
-      size: [term.cols, term.rows],
+      size: initialSize,
       retry: retry ? props.tab.retry : null,
       stored: props.tab.stored,
     });
@@ -542,6 +563,8 @@ onMounted(() => {
   fitVisible();
   if (props.primary) term.focus();
   observer.observe(box.value!);
+  const screen = box.value!.querySelector(".xterm-screen");
+  if (screen) observer.observe(screen);
   term.onData((data) => {
     if (ready) void input(data);
   });
@@ -557,7 +580,6 @@ onBeforeUnmount(() => {
   clearTimeout(debounce);
   clearTimeout(timer);
   clearTimeout(settle);
-  clearTimeout(lookTimer);
   cancelAnimationFrame(frame);
   send({ close: true });
   closed = true;
@@ -606,15 +628,22 @@ onBeforeUnmount(() => {
       ><button title="关闭搜索" @click="hideSearch"><X /></button>
     </div>
     <div
-      ref="box"
       class="shell"
       :style="{ background: options.theme.background }"
       @contextmenu.prevent="context"
-    ></div>
+    >
+      <div ref="box" class="terminal-grid"></div>
+    </div>
   </div>
 </template>
 <style scoped>
+/* FitAddon measures its direct parent. Leave the shell padding outside it. */
+.terminal-grid {
+  width: 100%;
+  height: 100%;
+}
 .terminal {
+  container-type: inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -668,6 +697,13 @@ input {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
+.findbar input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.findbar button, .bar button {
+  flex: none;
+}
 .findbar small {
   white-space: nowrap;
 }
@@ -681,6 +717,16 @@ input {
 .bar > button,
 .findbar button {
   padding: 4px;
+}
+@container (max-width: 255px) {
+  .bar, .findbar { padding-inline: 4px; gap: 2px; }
+  .findbar small { display: none; }
+  .findbar button, .bar > button { padding: 2px; }
+}
+@container (max-width: 165px) {
+  .findbar { flex-wrap: wrap; }
+  .findbar input { flex-basis: 100%; }
+  .bar > span { display: none; }
 }
 @container (max-width:335px) {
   .bar > label {

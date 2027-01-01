@@ -22,11 +22,26 @@ export function divide(t: Tree, id: string, next: string, rows: boolean): Tree {
     b: divide(t.b, id, next, rows),
   };
 }
-export function geometry(t: Tree) {
+// Constrain the rendered layout, retaining the preferred ratios for wider windows.
+export function geometry(t: Tree, width = 0, height = 0) {
+  const minimum = new Map<Tree, {w:number; h:number}>();
+  function measure(node: Tree): {w:number; h:number} {
+    let size = { w: 186, h: 180 };
+    if (typeof node !== "string") {
+      const a = measure(node.a), b = measure(node.b);
+      size = node.rows
+        ? {w: Math.max(a.w,b.w), h: a.h+b.h}
+        : {w: a.w+b.w, h: Math.max(a.h,b.h)};
+    }
+    minimum.set(node, size);
+    return size;
+  }
+  measure(t);
   const panes = new Map<string, Record<string, string>>(),
     bars: {
       path: string;
       node: Branch;
+      ratio: number;
       style: Record<string, string>;
       x: number;
       y: number;
@@ -51,7 +66,12 @@ export function geometry(t: Tree) {
       panes.set(node, box);
       return;
     }
-    const f = node.ratio / 100;
+    const axis = node.rows ? "h" : "w";
+    const available = (node.rows ? height*h : width*w) / 100;
+    const first = minimum.get(node.a)![axis], second = minimum.get(node.b)![axis];
+    const f = !available ? node.ratio / 100
+      : available <= first + second ? first / (first + second)
+      : Math.max(first / available, Math.min(1 - second / available, node.ratio / 100));
     const dx = node.rows ? 0 : w * f,
       dy = node.rows ? h * f : 0;
     const style = node.rows
@@ -69,7 +89,7 @@ export function geometry(t: Tree) {
           transform: "translateX(-50%)",
           cursor: "col-resize",
         };
-    bars.push({ node, path, style, x, y, w, h });
+    bars.push({ node, ratio: f * 100, path, style, x, y, w, h });
     walk(node.a, x, y, dx || w, dy || h, path + "a");
     walk(node.b, x + dx, y + dy, w - dx, h - dy, path + "b");
   }

@@ -99,7 +99,7 @@ export const fonts = [
   "DejaVu Sans Mono",
 ];
 export const defaults = {
-  wall:"none",wallSidebar:true,feather:0,wallTerminal:true,fit:"cover",opacity:26,interfaceSize:13,
+  wall:"none",wallSidebar:true,darkTerminalWallpaper:false,feather:0,wallTerminal:true,fit:"cover",opacity:26,interfaceSize:13,
   ui: "rounded",
   family: "",
   weight: /Win/.test(navigator.platform) ? 400 : 500,
@@ -134,6 +134,15 @@ export const current = computed(() =>
         ? "Dark"
         : look.name,
 );
+const neutralDark = computed(() => ["GitHub Dark", "Octocat Dark"].includes(current.value));
+// Keep the workspace wallpaper independent from these solid terminal themes.
+export const terminalWallpaper = computed({
+  get: () => neutralDark.value ? look.darkTerminalWallpaper : look.wallTerminal,
+  set: (enabled: boolean) => {
+    if (neutralDark.value) look.darkTerminalWallpaper = enabled;
+    else look.wallTerminal = enabled;
+  },
+});
 export function choose(name: string) {
   look.name = name;
   look.mode = "custom";
@@ -164,7 +173,7 @@ watchEffect(() => {
   root.style.colorScheme = root.dataset.scheme;
   for (const [key, value] of Object.entries({
     base: t.background!,
-    text: t.foreground!,
+    text: neutralDark.value ? "#e6edf3" : t.foreground!,
     accent,
     focus: accent,
     mint: t.green!,

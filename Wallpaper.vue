@@ -23,7 +23,7 @@ async function browse() {
 }
 import { ref } from "vue";
 import { ChevronDown } from "lucide-vue-next";
-import { look } from "./appearance";
+import { look, terminalWallpaper } from "./appearance";
 import { chooseImage, motion, wallpaper, wallError, saving } from "./wallpaper";
 const presets = {
   none: "纯色",
@@ -109,7 +109,7 @@ function select() {
       <label class="choice"
         ><input
           type="checkbox"
-          v-model="look.wallTerminal"
+          v-model="terminalWallpaper"
         />同时用于终端</label
       >
     </template>

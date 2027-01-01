@@ -3,6 +3,7 @@ import { test, expect, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 import Shell from "../Shell.vue";
 const mock = vi.hoisted(() => ({
+  grid: null as {cols:number; rows:number} | null,
   invoke: vi.fn(),
   key: vi.fn(),
   fit: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    constructor() { mock.grid = this; }
     cols = 80;
     rows = 24;
     loadAddon() {}
@@ -44,6 +46,30 @@ vi.mock("@xterm/xterm", () => ({
     }
   },
 }));
+test("report the latest grid when the pane changes during SSH startup", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  let first!: () => void;
+  mock.invoke.mockReset().mockImplementation(async (op, args) => {
+    if (op !== "connect") return;
+    first = () => args.out.onmessage(new ArrayBuffer(1));
+    return new Promise(() => {});
+  });
+  const app = createApp(Shell, {
+    tab: {name:"test",sid:"resized",stored:false,retry:null},
+    visible:true,
+  });
+  try {
+    app.mount(document.createElement("div"));
+    Object.assign(mock.grid!, {cols:66,rows:18});
+    first();
+    expect(mock.invoke).toHaveBeenCalledWith("control",
+      expect.objectContaining({id:"resized",size:[66,18]}));
+  } finally {
+    app.unmount();
+    mock.invoke.mockClear();
+    vi.unstubAllGlobals();
+  }
+});
 test("reverse tab, retry after transport loss, no input replay and stop on changed pin", async () => {
   vi.useFakeTimers();
   vi.stubGlobal(

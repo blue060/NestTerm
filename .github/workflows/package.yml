@@ -40,6 +40,17 @@ jobs:
           "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
       - run: npm ci
       - run: npx vitest run
+      - if: runner.os == 'Windows'
+        name: Verify terminal font, background, ls columns and footer in Edge
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --prefix "$env:RUNNER_TEMP/grid-test" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:NODE_PATH = "$env:RUNNER_TEMP/grid-test/node_modules"
+          node tests/windows-grid.mjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - if: runner.os == 'Windows'
         name: Verify PowerShell PTY, SSH key and password import in Credential Manager

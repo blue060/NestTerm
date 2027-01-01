@@ -527,22 +527,38 @@ kbd {
 footer {
   background: var(--panel);
   border-top: 1px solid var(--line);
-  height: 30px;
+  min-height: 34px;
+  color: var(--ink);
+  container-type: inline-size;
   flex: none;
-  padding: 0 13px;
-  gap: 7px;
-  font-size: 12px;
+  padding: 3px 12px;
+  gap: 8px;
+  font-size: var(--interface-size, 13px);
   white-space: nowrap;
   overflow: hidden;
 }
 footer svg.lucide {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
+  flex: none;
 }
 footer button {
   padding: 4px;
-  font-size: 12px;
+  font-size: inherit;
   color: inherit;
+}
+footer .status-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+footer .status-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+@container (max-width: 700px) {
+  footer .status-count, footer .sep { display: none; }
 }
 .sep {
   width: 1px;
