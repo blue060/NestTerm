@@ -88,6 +88,7 @@ type Task = {
   state: string;
   detail: string;
   tick?: Tick;
+  controlling?: boolean;
 };
 const tasks = ref<Task[]>([]);
 const pending = computed(() => tasks.value.some((t) => t.state !== "完成"));
@@ -151,22 +152,30 @@ async function pump() {
     pumping = false;
   }
 }
-function control(t: Task, op: string) {
+async function control(t: Task, op: string) {
+  if (t.controlling && !disposed) return;
   if (op === "继续") {
     t.state = "等待";
     void pump();
     return;
   }
-  if (op === "暂停" && t.state === "等待") {
-    void invoke("storage_stop",{id:t.id,cancel:false}).catch(e=>msg.value=String(e))
-    t.state = "已暂停";
-    return;
+  const before = t.state;
+  const cancel = op === "取消";
+  const waiting = cancel ? "正在取消" : "正在暂停";
+  t.controlling = true;
+  t.state = waiting;
+  msg.value = "";
+  try {
+    await invoke("storage_stop", { id: t.id, cancel });
+    if (cancel) tasks.value = tasks.value.filter((v) => v.id !== t.id);
+    else if (before === "等待" && t.state === waiting) t.state = "已暂停";
+  } catch (error) {
+    msg.value = op + "失败：" + String(error);
+    if (t.state === waiting) t.state = before;
+    if (t.state === "等待") void pump();
+  } finally {
+    t.controlling = false;
   }
-  if (op === "取消") tasks.value = tasks.value.filter((v) => v.id !== t.id);
-  else t.state = "正在暂停";
-  void invoke("storage_stop", { id: t.id, cancel: op === "取消" }).catch(
-    (e) => (msg.value = String(e)),
-  );
 }
 onMounted(()=>{
  if(!restored)return
@@ -493,12 +502,12 @@ async function connect() {
               暂停
             </button>
             <button
-              v-if="['失败', '已暂停'].includes(t.state)"
+              v-if="!t.controlling && ['失败', '已暂停'].includes(t.state)"
               @click="control(t, '继续')"
             >
               继续
             </button>
-            <button v-if="t.state !== '完成'" @click="control(t, '取消')">
+            <button v-if="t.state !== '完成'" :disabled="t.controlling" @click="control(t, '取消')">
               取消
             </button>
           </div>

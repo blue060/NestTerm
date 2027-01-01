@@ -60,8 +60,8 @@ impl Profile {
         target.entry()
     }
     pub fn stage_import(&self, password: &str) -> Result<()> {
-        if !self.key_path.is_empty() || password.is_empty() {
-            return Err("仅支持密码认证".into());
+        if password.is_empty() {
+            return Err("不能保存空凭据".into());
         }
         let entry = if self.pin.is_empty() {
             self.imported_entry()?
@@ -110,9 +110,7 @@ impl Profile {
         let mut promote = false;
         if matches!(source, Source::Stored) {
             let saved = match self.entry()?.get_password() {
-                Err(keyring::Error::NoEntry)
-                    if self.key_path.is_empty() && !self.pin.is_empty() =>
-                {
+                Err(keyring::Error::NoEntry) if !self.pin.is_empty() => {
                     promote = true;
                     self.imported_entry()?.get_password()
                 }
@@ -175,6 +173,53 @@ pub async fn authenticate(
     state.lock().map_err(err)?.insert(id, session);
     Ok(())
 }
+#[cfg(test)]
+#[test]
+#[ignore = "requires isolated credential store and random TN_TEST_ID"]
+fn windows_key_import() {
+    let mut p = Profile {
+        proxy: None,
+        jump: None,
+        id: std::env::var("TN_TEST_ID").unwrap(),
+        host: "127.0.0.1".into(),
+        port: 2222,
+        user: "fixture".into(),
+        key_path: String::new(),
+        pin: String::new(),
+    };
+    let root = tempfile::tempdir().unwrap();
+    let key =
+        ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
+            .unwrap();
+    let der = keys::to_der(&key).unwrap();
+    let text = serde_json::json!({
+        "hosts":[{"host":p.host,"username":p.user,"port":"2222",
+            "authentication":{"type":"PublicKey","password":"fixture-key"}}],
+        "keyPairs":[{"id":"fixture-key","privateKey":base64::engine::general_purpose::STANDARD.encode(der.as_bytes())}]
+    });
+    let (ids, failed, paths) = tauri::async_runtime::block_on(crate::migration::stage_credentials(
+        root.path().join("密钥"),
+        text.to_string(),
+        String::new(),
+        vec![p.clone()],
+    ))
+    .unwrap();
+    assert_eq!(failed, 0);
+    assert_eq!(ids, vec![p.id.clone()]);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].0, p.id);
+    p.key_path = paths[0].1.clone();
+    let entry = p.imported_entry().unwrap();
+    let pass = entry.get_password().map(Zeroizing::new);
+    entry.delete_credential().unwrap();
+    let file = ssh_key::PrivateKey::read_openssh_file(std::path::Path::new(&p.key_path)).unwrap();
+    assert!(file.is_encrypted());
+    assert_eq!(
+        file.decrypt(pass.unwrap().as_bytes()).unwrap().public_key(),
+        key.public_key()
+    );
+}
+
 #[cfg(all(test, windows))]
 #[test]
 #[ignore = "requires isolated Windows credential store"]
@@ -194,14 +239,15 @@ fn windows_password_import() {
         "username":"fixture","port":22,"authentication":{"type":"Password","password":secret}}]});
     let entry = p.imported_entry().unwrap();
     assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
-    let result = tauri::async_runtime::block_on(crate::migration::import_passwords(
+    let result = tauri::async_runtime::block_on(crate::migration::stage_credentials(
+        std::env::temp_dir(),
         text.to_string(),
         String::new(),
         vec![p.clone()],
     ));
     let read = entry.get_password();
     entry.delete_credential().unwrap();
-    assert_eq!(result.unwrap(), (vec![p.id], 0));
+    assert_eq!(result.unwrap(), (vec![p.id], 0, vec![]));
     assert!(read.unwrap() == secret);
 }
 
@@ -285,6 +331,45 @@ fn isolated_credentials() {
                 pin: String::new(),
                 ..p.clone()
             };
+            let root = tempfile::tempdir().unwrap();
+            let key = ssh_key::PrivateKey::read_openssh_file(std::path::Path::new(
+                &std::env::var("TN_GENERATED").unwrap(),
+            ))
+            .unwrap()
+            .decrypt("test-only-389")
+            .unwrap();
+            let der = keys::to_der(&key).unwrap();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(der.as_bytes());
+            let json = serde_json::json!({
+                "hosts":[{"host":p.host,"username":p.user,"port":p.port,
+                    "authentication":{"type":"PublicKey","password":"test-ref"}}],
+                "keyPairs":[{"id":"test-ref","privateKey":encoded}]
+            });
+            let (_, failures, paths) =
+                tauri::async_runtime::block_on(crate::migration::stage_credentials(
+                    root.path().to_owned(),
+                    json.to_string(),
+                    String::new(),
+                    vec![pending.clone()],
+                ))
+                .unwrap();
+            assert_eq!(failures, 0);
+            let imported = Profile {
+                key_path: paths[0].1.clone(),
+                ..p.clone()
+            };
+            let _guard = Cleanup(&imported);
+            assert!(imported
+                .login(Source::Stored, empty())
+                .unwrap()
+                .authenticated());
+            imported
+                .login(Source::Stored, empty())
+                .unwrap()
+                .sftp()
+                .unwrap()
+                .readdir(std::path::Path::new("."))
+                .unwrap();
             pending.stage_import(&secret()).unwrap();
             assert!(pending.stage_import("wrong").is_err());
             p.login(Source::Stored, empty()).unwrap();

@@ -6,12 +6,12 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke:(op:string,...args:unknown[])=>op==="storage_restore"?Promise.resolve([]):invoke(op,...args) }));
 vi.mock("../Files.vue", () => ({ default: { template: "<div>files</div>" } }));
 vi.mock("../Shell.vue", () => ({ default: { template: "<div>shell</div>" } }));
-test("JSON password import goes from fingerprint confirmation to stored authentication", async () => {
+test.each([false,true])("JSON import uses stored authentication after fingerprint confirmation (key=%s)", async (key) => {
   localStorage.clear();
   const entry = {host:"localhost",user:"demo",name:"demo",group:"",port:22};
   invoke.mockReset().mockImplementation(async (cmd, args) => {
     if (cmd === "import_termora") return [[entry], 0, 1];
-    if (cmd === "import_passwords") return [[args.targets[0].id], 0];
+    if (cmd === "import_passwords") return [[args.targets[0].id], 0, key ? [[args.targets[0].id,"/test/tn-key.key"]] : []];
     if (cmd === "probe") return "fixture-pin";
   });
   const root = document.createElement("div");
@@ -31,9 +31,14 @@ test("JSON password import goes from fingerprint confirmation to stored authenti
     Object.defineProperty(input, "files", { value: [{name:"hosts.json",size:text.length,text:async()=>text}] });
     input.dispatchEvent(new Event("change"));
     await nextTick();
-    await click("button", "导入并保存密码");
+    const unlock = root.querySelector<HTMLInputElement>("input[placeholder^=Termora]")!;
+    unlock.value = " fixture ";
+    unlock.dispatchEvent(new Event("input"));
+    await click("button", "导入并保存凭据");
+    expect(invoke).toHaveBeenCalledWith("import_termora", expect.objectContaining({password:" fixture "}));
     await vi.waitFor(() => expect(JSON.parse(localStorage.hosts)[0].stored).toBe(true));
     expect(localStorage.hosts).not.toContain("fixture-only");
+    expect(JSON.parse(localStorage.hosts)[0].keyPath).toBe(key ? "/test/tn-key.key" : "");
     root.querySelector(".preferences")!.dispatchEvent(new Event("submit",{cancelable:true}));
     await nextTick();
     await click(".tree-body .row button");
@@ -45,6 +50,68 @@ test("JSON password import goes from fingerprint confirmation to stored authenti
     app.unmount();
     root.remove();
   }
+});
+
+test("editing the proxy preserves imported credentials, clearing them detaches the locked key", async () => {
+  localStorage.clear();
+  localStorage.hosts = JSON.stringify([{id:"k",host:"localhost",name:"demo",user:"fixture",
+    port:22,stored:true,importedKey:true,keyPath:"/fixture.key"}]);
+  invoke.mockReset().mockResolvedValue(undefined);
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(App);
+  app.mount(root);
+  const click = async (selector: string, label = "") => {
+    Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
+      .find(button => button.textContent?.trim() === label)!.click();
+    await nextTick();
+  };
+  try {
+    await click('[title="编辑主机"]');
+    await click(".host-edit button","代理");
+    const proxy = root.querySelector<HTMLInputElement>('[placeholder="留空直连"]')!;
+    proxy.value = "localhost";
+    proxy.dispatchEvent(new Event("input"));
+    await nextTick();
+    root.querySelector<HTMLButtonElement>(".host-edit .primary")!.click();
+    await vi.waitFor(() => expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({proxyHost:"localhost",stored:true}));
+    expect(invoke.mock.calls.some(([cmd])=>cmd==="forget")).toBe(false);
+    await click('[title="编辑主机"]');
+    await click(".host-options button","清除凭据");
+    await vi.waitFor(() => expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({stored:false,keyPath:"",importedKey:false}));
+    expect(invoke).toHaveBeenCalledWith("forget",expect.objectContaining({profile:expect.objectContaining({keyPath:"/fixture.key"})}));
+  } finally { app.unmount(); root.remove(); }
+});
+
+test("a slow fingerprint probe cannot replace a newer pinned login", async () => {
+  localStorage.clear();
+  localStorage.hosts = JSON.stringify(["slow","fast"].map(id=>({id,name:id,host:id,user:"fixture",port:22,stored:true})));
+  localStorage.setItem('["fast",22]',"pin");
+  let resolveProbe!: (s:string)=>void, resolveLogin!: ()=>void;
+  invoke.mockReset().mockImplementation((cmd) => {
+    if(cmd==="probe") return new Promise<string>(r=>resolveProbe=r);
+    if(cmd==="authenticate") return new Promise<void>(r=>resolveLogin=r);
+    return Promise.resolve();
+  });
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = createApp(App);
+  app.mount(root);
+  try {
+    const open = (name:string) => Array.from(root.querySelectorAll<HTMLButtonElement>(".home-host"))
+      .find(b=>b.textContent?.includes(name))!.click();
+    open("slow");
+    await nextTick();
+    open("fast");
+    await nextTick();
+    resolveProbe("old-fingerprint");
+    await nextTick();
+    await nextTick();
+    expect(root.textContent).not.toContain("old-fingerprint");
+    expect(root.querySelector(".connection-progress")?.textContent).toContain("fast");
+    resolveLogin();
+    await vi.waitFor(()=>expect(root.textContent).toContain("shell"));
+  } finally { app.unmount(); root.remove(); }
 });
 
 test("terminal page saves and opens a local program without probing SSH", async () => {
@@ -65,6 +132,12 @@ test("terminal page saves and opens a local program without probing SSH", async 
     protocol.dispatchEvent(new Event("change"));
     await nextTick();
     const program = root.querySelector<HTMLInputElement>(".host-page input")!;
+    program.value = "pwsh.exe -NoProfile";
+    program.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLButtonElement>(".host-end .primary")!.click();
+    await nextTick();
+    expect(root.textContent).toContain("不支持命令参数");
+    expect(localStorage.hosts).toBeUndefined();
     program.value = "pwsh.exe";
     program.dispatchEvent(new Event("input"));
     expect(root.textContent).not.toContain("测试连接");
@@ -79,6 +152,36 @@ test("terminal page saves and opens a local program without probing SSH", async 
     app.unmount();
     root.remove();
   }
+});
+
+test("serial settings hide SSH controls and save without SSH credentials",async()=>{
+  localStorage.clear();
+  invoke.mockReset().mockImplementation(async op => op==="serial_ports"?["COM7"]:undefined);
+  const root=document.createElement("div");
+  document.body.append(root);
+  const app=createApp(App);
+  app.mount(root);
+  try {
+    root.querySelector<HTMLButtonElement>(".add-icon")!.click();
+    await nextTick();
+    const protocol=root.querySelector<HTMLSelectElement>(".host-page select")!;
+    protocol.value="串口";
+    protocol.dispatchEvent(new Event("change"));
+    await vi.waitFor(()=>expect(root.textContent).toContain("COM7"));
+    const device=root.querySelector<HTMLSelectElement>(".host-page select")!;
+    device.value="COM7";
+    device.dispatchEvent(new Event("change"));
+    await nextTick();
+    const categories=root.querySelector(".host-layout .categories")!;
+    expect(categories.textContent).not.toContain("跳板机");
+    Array.from(categories.querySelectorAll("button")).find(b=>b.textContent==="终端")!.click();
+    await nextTick();
+    expect(root.querySelector(".host-page")!.textContent).not.toContain("登录自动应答");
+    root.querySelector<HTMLButtonElement>(".host-end .primary")!.click();
+    await nextTick();
+    expect(JSON.parse(localStorage.hosts)[0]).toMatchObject({protocol:"串口",device:"COM7",stored:false});
+    expect(invoke.mock.calls.some(([cmd])=>["authenticate","probe","save_credential"].includes(cmd))).toBe(false);
+  }finally{app.unmount();root.remove()}
 });
 
 test("legacy host, opt-in storage, SFTP reuses stored choice and editing identity forgets old entry", async () => {

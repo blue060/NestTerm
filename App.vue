@@ -131,6 +131,7 @@ const blank = {
   jumpId: "",
   favorite: false,
   keyPath: "",
+  importedKey: false,
   stored: false,
   name: "",
   host: "",
@@ -289,11 +290,27 @@ function chainAllowed(h: Host) {
   }
   return false;
 }
+// Match the vault identity. Changing a proxy does not change the SSH credential.
+function credentialIdentity(h: Host) {
+  return JSON.stringify([h.id, pinKey(h), h.host, h.user, h.keyPath, h.interactive]);
+}
+function copyHost(h: Host) {
+  edit({ ...h, id: "", stored: false, importedKey: false,
+    keyPath: h.importedKey ? "" : h.keyPath, name: h.name + " 副本" });
+}
 async function forget(h: Host) {
   if (!h.stored) return;
   await invoke("forget", { profile: profile(h) });
   h.stored = false;
   draft.value.stored = false;
+  if (h.importedKey) {
+    if (draft.value.keyPath === h.keyPath) {
+      draft.value.keyPath = "";
+      keyMode.value = false;
+    }
+    draft.value.importedKey = h.importedKey = false;
+    h.keyPath = "";
+  }
 }
 const localEditor = computed(() => draft.value.protocol === "本地终端");
 const storeOnSave=computed(()=>!!password.value && !draft.value.interactive && remoteHost(draft.value))
@@ -303,10 +320,17 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
   error.value = "";
   try {
     let h = draft.value;
-    if (action === "save" && !localEditor.value && proxyPassword.value)
+    if (action === "save" && remoteHost(h) && proxyPassword.value)
       throw "请先将代理密码存入钥匙串或清空密码框";
     if (action === "save" && localEditor.value) {
-      if (/[\r\n\0]/.test(h.localProgram)) throw "请输入单个本地程序名称或路径";
+      const program = h.localProgram.trim();
+      const absolute = /Win/.test(navigator.platform)
+        ? /^[a-z]:[\\/]/i.test(program)
+        : program.startsWith("/") && !program.startsWith("//");
+      if (/[\r\n\0]/.test(program) || (!absolute && !/^[\p{L}\p{N}_.-]*$/u.test(program)) || [".", ".."].includes(program)) {
+        pane.value = "终端";
+        throw "请输入程序名或本机绝对路径，不支持命令参数";
+      }
       h = {
         ...blank, id: h.id, name: h.name.trim() || h.localProgram || "本地终端",
         local: true, protocol: "本地终端", host: "本机", localProgram: h.localProgram,
@@ -314,11 +338,11 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
       };
     } else if (action === "save" && h.protocol === "串口") {
       if (!h.device) throw "请选择串口设备";
-      h.name ||= h.device;
-      h.host = h.device;
-      h.user = "";
-      h.jumpId = h.proxyHost = h.keyPath = "";
-      h.interactive = false;
+      h = {
+        ...blank, id: h.id, protocol: "串口", name: h.name.trim() || h.device, host: h.device,
+        device: h.device, baud: h.baud, bits: h.bits, stops: h.stops, parity: h.parity, flow: h.flow,
+        group: h.group, tags: h.tags, favorite: h.favorite, note: h.note, historyLines: h.historyLines,
+      };
     } else if (action === "save") {
       checkProxy(h);
       if (
@@ -351,7 +375,7 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
         throw "请检查主机、用户名、端口、隧道及认证信息";
       h.name ||= h.host;
     }
-    if (action === "save" && !checkJump(h))
+    if (action === "save" && remoteHost(h) && !checkJump(h))
       throw "请先验证跳板机并保存凭据或配置无口令私钥";
     if (
       (action === "delete" || h.interactive || !remoteHost(h)) &&
@@ -361,10 +385,13 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
     const old = hosts.value.find((a) => a.id === h.id);
     if (!keyMode.value) h.keyPath = "";
     if (h.protocol !== "串口") h.device = "";
+    const changed = old && credentialIdentity(old) !== credentialIdentity(h);
+    if (action === "save" && changed && old?.importedKey && h.keyPath === old.keyPath)
+      throw "修改登录目标前，请先清除导入凭据或选择其他密钥。请保留原始导出文件。";
     if (saveSecret) {
       if (!password.value || h.interactive || h.protocol==="串口") throw "请填写登录密码或私钥口令";
       const p=profile(h);
-      if(old?.stored && JSON.stringify(profile(old))!==JSON.stringify(p))
+      if(old?.stored && changed)
         throw "连接信息已改变，请先确认主机修改，再保存新的凭据";
       if(!p.pin&&!challenge.value){
         challenge.value=await invoke<string>("probe",{host:h.host,port:h.port,jump:p.jump,proxy:p.proxy})
@@ -378,13 +405,8 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
       h.stored=true
       if(!h.id)h.id=id
     }
-    if (
-      old &&
-      (action !== "save" ||
-        JSON.stringify(profile(old)) !== JSON.stringify(profile(h)))
-    )
-      await forget(old);
-    if (action === "forget") return;
+    if (old && (action === "forget" || (action === "save" && changed))) await forget(old);
+    if (action === "forget") { password.value = ""; return; }
     if (action === "delete" && old) {
       const identity = JSON.stringify(profile(old));
       for (const t of tabs.value.filter((t) => t.owner === identity))
@@ -392,6 +414,7 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
       if (typeof indexedDB !== "undefined") await forgetQueue(identity);
       localStorage.removeItem("dirs:" + identity);
       localStorage.removeItem("bookmarks:" + identity);
+      await forget(old);
     }
     if (action === "delete") {
       recent.value=recent.value.filter(id=>id!==h.id)
@@ -466,7 +489,8 @@ function selectTab(id: string) {
     return;
   }
   if (!secondary.value && leaves(parked).includes(id)) {
-    tree.value = parked;
+    tree.value = typeof parked === "string" ? "" : parked;
+    if (typeof parked !== "string") vertical.value = parked.rows;
     parked = "";
     active.value = id;
     return;
@@ -493,7 +517,7 @@ const restoreWarning=ref("")
 function openRemote(kind:string,restored?:Restored[]){
  const sid=crypto.randomUUID()
  tabs.value.push({...blank,local:true,files:true,sid,restored,remoteKind:kind,name:kind,owner:"remote:"+sid,retry:null})
- selectTab(sid)
+ if (!restored || !active.value) selectTab(sid)
 }
 const tabs = ref<
     (Host & {
@@ -543,7 +567,33 @@ type Snapshot = {
 function readSnapshot(): Snapshot | null {
   try {
     const data = JSON.parse(localStorage.workspace || "null");
-    return Array.isArray(data?.views) && data.views.length ? data : null;
+    if (!Array.isArray(data?.views) || !data.views.length) return null;
+    // Keep view indices stable when an old or incomplete item must be skipped.
+    const views: Snapshot["views"] = data.views.map((v: Snapshot["views"][number] | null) => ({
+      owner: typeof v?.owner === "string" ? v.owner : "",
+      files: v?.files === true,
+      auto: v?.auto === true,
+      stored: v?.stored === true,
+    }));
+    const seen = new Set<number>();
+    function layout(node: unknown, depth = 0): Tree {
+      if (typeof node === "string") {
+        const i = Number(node);
+        if (!node || !Number.isInteger(i) || !views[i]?.owner || views[i].files || seen.has(i)) return "";
+        seen.add(i);
+        return String(i);
+      }
+      if (!node || typeof node !== "object" || depth > 64) return "";
+      const branch = node as Branch;
+      const a = layout(branch.a, depth + 1), b = layout(branch.b, depth + 1);
+      if (!a || !b) return a || b;
+      return {a, b, rows: branch.rows === true, ratio: Number.isFinite(branch.ratio)
+        ? Math.min(90, Math.max(10, branch.ratio)) : 50};
+    }
+    return {views, layout: layout(data.layout), vertical: data.vertical === true,
+      active: Number.isInteger(data.active) ? data.active : -1,
+      second: Number.isInteger(data.second) ? data.second : -1,
+      ratio: Number.isFinite(data.ratio) ? data.ratio : 50};
   } catch {
     return null;
   }
@@ -580,7 +630,7 @@ watch(
       })),
       active: restorable.value.findIndex((t) => t.sid === active.value),
       second: restorable.value.findIndex((t) => t.sid === secondary.value),
-      layout: mapTree(tree.value, (id) => {
+      layout: mapTree(tree.value || parked, (id) => {
         const i = restorable.value.findIndex((t) => t.sid === id);
         return i < 0 ? "" : String(i);
       }),
@@ -588,6 +638,7 @@ watch(
       vertical: vertical.value,
     }),
   (v) => {
+    if (previous.value && !restorable.value.length) return;
     if (!localStorage.workspace) {
       pendingLayout = v;
       flushLayout();
@@ -600,11 +651,11 @@ watch(
 );
 async function restore() {
   const snapshot = previous.value;
-  if (!snapshot || tabs.value.length) return;
+  if (!snapshot || restorable.value.length) return;
 
   const views = snapshot.views.map((v) => {
     const h = hosts.value.find(
-      (x) => checkJump(x) && JSON.stringify(profile(x)) === v.owner,
+      (x) => remoteHost(x) && checkJump(x) && JSON.stringify(profile(x)) === v.owner,
     );
     if (!h) return;
     const canResume =
@@ -623,7 +674,13 @@ async function restore() {
     tabs.value.push(t);
     return tabs.value.at(-1)!;
   });
-  active.value = views[snapshot.active]?.sid || tabs.value[0]?.sid || "";
+  active.value = views[snapshot.active]?.sid || views.find(t => t)?.sid || "";
+  if (!active.value) {
+    localStorage.removeItem("workspace");
+    previous.value = null;
+    restoreWarning.value = "上次工作区的主机已删除或配置已变更，请从主机列表重新连接";
+    return;
+  }
   const other = views[snapshot.second];
   vertical.value = snapshot.vertical;
   if (snapshot.layout) {
@@ -631,10 +688,15 @@ async function restore() {
       snapshot.layout,
       (i) => views[Number(i)]?.sid || "",
     );
-    if (typeof restored !== "string" && leaves(restored).includes(active.value))
-      tree.value = restored;
+    if (typeof restored !== "string") {
+      vertical.value = restored.rows;
+      if (!views[snapshot.active]) active.value = leaves(restored)[0];
+      if (leaves(restored).includes(active.value)) tree.value = restored;
+      else parked = restored;
+    }
   } else if (
     canSplit.value &&
+    !views[snapshot.active]?.files &&
     other &&
     !other.files &&
     other.sid !== active.value
@@ -714,10 +776,12 @@ function changeProtocol() {
     h.localProgram = h.startup.trim();
     h.startup = "";
   }
-  if (!h.local && h.host === "本机" && !h.user) h.host = "";
+  if (remoteHost(h) && !h.user && (h.host === "本机" || h.host === h.device)) h.host = "";
   if (h.protocol === "串口") pane.value = "串口";
 }
 function edit(h = blank) {
+  if (busy.value) return;
+  ++seq;
   pane.value = "属性";
   password.value = "";
   reveal.value = false;
@@ -777,6 +841,8 @@ async function open(
   replace = "",
   kind: Action = "normal",
 ) {
+  if (busy.value) return;
+  if (mode.value === "正在验证主机") cancel();
   if ("x11" in h && h.x11) {
     openX(h, kind);
     return;
@@ -843,7 +909,7 @@ async function open(
       proxy: profile(h).proxy,
       ...(h.jumpId ? { jump: profile(h).jump } : {}),
     });
-    if (seq !== n) return;
+    if (seq !== n || mode.value !== "正在验证主机" || draft.value.id !== h.id) return;
     fp.value = hash;
     const saved = localStorage.getItem(key.value);
     if (saved && saved !== hash)
@@ -851,7 +917,7 @@ async function open(
     if (!saved) mode.value = "首次连接";
     else verifiedLogin();
   } catch (e) {
-    if (seq === n) {
+    if (seq === n && mode.value === "正在验证主机" && draft.value.id === h.id) {
       error.value = String(e);
       mode.value = "连接失败";
     }
@@ -901,6 +967,11 @@ async function login() {
     if (source === "save")
       hosts.value.find((a) => a.id === h.id)!.stored = true;
     if (action.value === "monitor") {
+      if (!primary.value || primary.value.files || primary.value.owner !== JSON.stringify(profile(h))) {
+        await invoke("discard_pending", { id });
+        cancel();
+        return;
+      }
       watchId.value = id;
       cancel();
       return;
@@ -925,6 +996,7 @@ async function login() {
       else if (action.value === "rows" || action.value === "cols") {
         addPane(id, action.value === "rows");
       } else {
+        if (secondary.value) parked = tree.value;
         secondary.value = "";
         active.value = id;
       }
@@ -963,9 +1035,10 @@ function close(id: string, force = false) {
     tree.value = mapTree(tree.value, (k) => (k === id ? "" : k));
     if (active.value === id) active.value = ids.value[0] || "";
     if (typeof tree.value === "string") tree.value = "";
+    else vertical.value = tree.value.rows;
   }
   tabs.value = tabs.value.filter((t) => t.sid !== id);
-  if (active.value === id) active.value = tabs.value.at(-1)?.sid || "";
+  if (active.value === id) selectTab(tabs.value.at(-1)?.sid || "");
 }
 const mac = /Mac/.test(navigator.platform),
   vaultName = /Win/.test(navigator.platform) ? "Windows 凭据管理器" : "系统钥匙串",
@@ -1007,6 +1080,7 @@ function showQuick() {
 }
 const empty = () => {
   quick.value = quickError.value = "";
+  if (secondary.value) parked = tree.value;
   secondary.value = "";
   active.value = "";
 };
@@ -1290,6 +1364,7 @@ function renameHost(){
  cancel()
 }
 function hostMenu(e: MouseEvent, h: Host) {
+  if (busy.value) return;
   showMenu(e, [
     { label: "连接终端", icon: SquareTerminal, run: () => open(h, false) },
     ...(!remoteHost(h)
@@ -1317,7 +1392,7 @@ function hostMenu(e: MouseEvent, h: Host) {
     {
       label: "复制配置",
       icon: Copy,
-      run: () => edit({ ...h, id: "", stored: false, name: h.name + " 副本" }),
+      run: () => copyHost(h),
     },
     { label:"删除主机", danger:true, icon:Trash2, separator:true, run:()=>{edit(h);mode.value="确认删除"} },
   ]);
@@ -1823,28 +1898,36 @@ async function importTermora() {
   const file = migrationFile.value;
   if (!file || importing.value) return;
   importing.value = true;
+  const saveCredentials = withPasswords.value;
+  const password = migrationPassword.value;
   try {
     if (file.size > 8 * 1024 * 1024) throw Error("文件超过 8 MiB");
     const text = (await file.text()).trim();
-    const password = migrationPassword.value.trim();
-    const [items, skipped, available] = await invoke<[Address[], number, number]>("import_termora", { text, password });
+    const [items, skipped, available, missing = 0] = await invoke<[Address[], number, number, number]>("import_termora", { text, password });
     const before = hosts.value.length;
+    if (migrationFile.value !== file) return;
     mergeHosts(items);
     syncMsg.value += "，重复 " + (items.length - hosts.value.length + before) +
       " 台，非 SSH 或信息不全 " + skipped + " 台";
-    if (!available) syncMsg.value += "。未找到 SSH 登录密码，连接时需手动认证";
-    else if (!withPasswords.value) syncMsg.value += "。已选择仅导入地址，未保存密码";
+    if (missing && saveCredentials) syncMsg.value += "。文件中有 " + missing + " 台主机缺少对应私钥，请从 Termora 同时导出主机和密钥";
+    if (!available) syncMsg.value += "。未找到 SSH 凭据，连接时需手动认证";
+    else if (!saveCredentials) syncMsg.value += "。已选择仅导入地址，未保存凭据";
     else {
       const keys = new Set(items.map(addressId));
       const targets = hosts.value.filter(h => keys.has(addressId(h)) && !h.stored &&
         !h.keyPath && !h.interactive && remoteHost(h)).map(h => direct(h));
       if (targets.length) {
-        const [saved, failed] = await invoke<[string[], number]>("import_passwords", { text, password, targets });
+        const [saved, failed, paths] = await invoke<[string[], number, [string,string][]]>("import_passwords", { text, password, targets });
         const ids = new Set(saved);
+        const importedKeys = new Map(paths);
         for (const host of hosts.value) {
-          if (ids.has(host.id) && targets.some(t => t.id === host.id && addressId(t) === addressId(host))) host.stored = true;
+          if (!ids.has(host.id) || host.stored || host.keyPath || host.interactive ||
+              !targets.some(t => t.id === host.id && addressId(t) === addressId(host))) continue;
+          host.keyPath = importedKeys.get(host.id) ?? "";
+          host.importedKey = importedKeys.has(host.id);
+          host.stored = true;
         }
-        syncMsg.value += "，文件含 " + available + " 个密码，已保存 " + saved.length + " 个" + (failed ? "，保存失败 " + failed + " 个，请检查系统凭据权限" : "");
+        syncMsg.value += "，文件含 " + available + " 个认证项，已保存密码 " + (saved.length - paths.length) + " 个、私钥 " + paths.length + " 个" + (failed ? "，失败 " + failed + " 个。请确认导出时勾选「我的密钥」、认证项无重复且凭据库可写" : "");
       } else syncMsg.value += "。已有凭据或使用其他认证方式，未覆盖";
     }
     migrationFile.value = undefined;
@@ -2125,7 +2208,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.3</small>
+      <Settings2 />偏好设置<small>v0.19.4</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2159,7 +2242,7 @@ function mergeHosts(list: unknown[]) {
           @drop.prevent="reorder(t.sid)"
           @mousedown.middle.prevent
           @auxclick.middle.prevent="close(t.sid)"
-          :title="t.user + '@' + t.host + ' · 拖动排序，中键关闭'"
+          :title="(t.local ? t.name : t.user + '@' + t.host) + ' · 拖动排序，中键关闭'"
           v-for="t in tabs"
           :key="t.sid"
           :class="{ on: active === t.sid, paired: ids.includes(t.sid) }"
@@ -2682,11 +2765,11 @@ function mergeHosts(list: unknown[]) {
             <input v-model="migrationPassword" type="password" autocomplete="off" :disabled="importing"
               placeholder="Termora 导出密码（未加密请留空）" @keydown.enter.prevent="importTermora" />
             <label v-if="!migrationFile.name.toLowerCase().endsWith('.csv')" class="choice"><input type="checkbox" v-model="withPasswords" :disabled="importing" />
-              同时将 SSH 密码保存到{{ vaultName }}</label>
-            <small>仅导入可信文件。已有密码不会覆盖，不导入私钥或主机指纹。</small>
+              加密导入 SSH 私钥，将密码和私钥口令保存到{{ vaultName }}</label>
+            <small>仅导入可信文件。已有凭据不会覆盖。密钥登录需在 Termora 导出时同时勾选「我的主机」和「我的密钥」。首次连接仍需核对指纹。</small>
             <div class="tools-row">
               <button type="button" :disabled="importing" @click="migrationFile=undefined; migrationPassword=''">取消</button>
-              <button type="button" class="primary" :disabled="importing" @click="importTermora">{{ importing ? "正在导入…" : withPasswords ? "导入并保存密码" : "仅导入地址" }}</button>
+              <button type="button" class="primary" :disabled="importing" @click="importTermora">{{ importing ? "正在导入…" : withPasswords ? "导入并保存凭据" : "仅导入地址" }}</button>
             </div>
           </template>
           <small v-if="syncMsg" role="status">{{ syncMsg }}</small>
@@ -2713,7 +2796,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.3</b
+          <b>NestTerm 0.19.4</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small
@@ -2832,7 +2915,7 @@ function mergeHosts(list: unknown[]) {
             <div class="categories">
               <button
                 type="button"
-                v-for="[name, icon] in hostPages.filter(([label]) => !localEditor || label === '属性' || label === '终端')"
+                v-for="[name, icon] in hostPages.filter(([label]) => remoteHost(draft) || label === '属性' || label === '终端' || label === draft.protocol)"
                 :aria-pressed="pane === name"
                 @click="pane = name"
               >
@@ -2935,6 +3018,7 @@ function mergeHosts(list: unknown[]) {
                       draft.favorite ? "取消收藏" : "收藏主机"
                     }}
                   </button>
+                  <small v-if="draft.stored && draft.importedKey">清除凭据后需要从原始文件重新导入密钥。</small>
                   <button
                     v-if="draft.stored"
                     type="button"
@@ -2955,14 +3039,7 @@ function mergeHosts(list: unknown[]) {
                   <button
                     v-if="draft.id"
                     type="button"
-                    @click="
-                      edit({
-                        ...draft,
-                        id: '',
-                        stored: false,
-                        name: draft.name + ' 副本',
-                      })
-                    "
+                    @click="copyHost(draft)"
                   >
                     <Copy />复制配置
                   </button>
@@ -3022,7 +3099,7 @@ function mergeHosts(list: unknown[]) {
                 ><label
                   >设备<select
                     v-model="draft.device"
-                    @change="draft.protocol = '串口'"
+                    @change="draft.protocol = '串口'; changeProtocol()"
                   >
                     <option value="">选择后使用串口协议</option>
                     <option v-for="p in ports">{{ p }}</option>
@@ -3105,6 +3182,7 @@ function mergeHosts(list: unknown[]) {
                   <label>启动程序<input v-model.trim="draft.localProgram" placeholder="例如 pwsh.exe 或 /bin/zsh" /></label>
                   <small>留空使用系统默认 Shell。只填程序名称或完整路径，不带参数。无需 SSH 账号和密码。</small>
                 </template>
+                <small v-else-if="draft.protocol === '串口'">在「串口」中设置设备和波特率，无需 SSH 认证。</small>
                 <template v-else>
                 <label
                   >保活间隔<input

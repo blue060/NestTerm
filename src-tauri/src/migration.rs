@@ -20,11 +20,19 @@ struct Entry {
     group: String,
     #[serde(default)]
     password: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_port")]
     port: u16,
     #[serde(default)]
     protocol: String,
     authentication: Option<Authentication>,
+}
+fn read_port<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u16, D::Error> {
+    // A malformed port invalidates only that host, never redirect it to a default port.
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0),
+        serde_json::Value::String(s) => s.trim().parse().unwrap_or(0),
+        _ => 0,
+    })
 }
 impl Drop for Entry {
     fn drop(&mut self) {
@@ -49,11 +57,30 @@ impl Drop for Authentication {
 
 #[derive(Deserialize)]
 struct Export {
+    #[serde(default, rename = "keyPairs")]
+    pairs: Vec<KeyPair>,
     hosts: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct KeyPair {
+    id: String,
+    #[serde(rename = "privateKey", default)]
+    private: String,
+}
+impl Drop for KeyPair {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private.zeroize();
+    }
 }
 
 #[derive(Serialize)]
 pub struct Imported {
+    #[serde(skip)]
+    key_id: Option<String>,
+    #[serde(skip)]
+    private: Option<std::sync::Arc<Zeroizing<String>>>,
     #[serde(skip)]
     password: Option<Zeroizing<String>>,
     name: String,
@@ -82,6 +109,10 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
             skipped += 1;
         } else {
             items.push(Imported {
+                key_id: auth
+                    .filter(|a| a.kind.eq_ignore_ascii_case("PublicKey"))
+                    .map(|a| a.password.clone()),
+                private: None,
                 password: auth
                     .filter(|a| a.kind.eq_ignore_ascii_case("Password") && !a.password.is_empty())
                     .map(|a| Zeroizing::new(a.password.clone())),
@@ -140,6 +171,16 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
                 "未找到 hosts，请选择 Termora 设置 → 同步 → 导出的本地文件，不能使用云端快照"
             })?
         };
+        let mut pairs = HashMap::new();
+        for mut pair in export.pairs {
+            if pair.id.is_empty() || pair.private.is_empty() {
+                continue;
+            }
+            let data = std::sync::Arc::new(Zeroizing::new(std::mem::take(&mut pair.private)));
+            if pairs.insert(pair.id.clone(), data).is_some() {
+                return Err("密钥编号重复".into());
+            }
+        }
         let mut folders = HashMap::new();
         for folder in export.hosts.iter().filter(|row| row.protocol == "Folder") {
             if folders.insert(&folder.id, folder).is_some() {
@@ -179,6 +220,9 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
                 row.authentication.as_ref().or(Some(&plain)),
             );
         }
+        for item in &mut items {
+            item.private = item.key_id.as_ref().and_then(|id| pairs.get(id)).cloned();
+        }
     } else {
         let mut reader = csv::ReaderBuilder::new()
             .trim(csv::Trim::All)
@@ -215,10 +259,26 @@ fn parse(text: &str, password: &str) -> Result<(Vec<Imported>, usize)> {
 
 #[tauri::command]
 pub async fn import_passwords(
+    app: tauri::AppHandle,
     text: String,
     password: String,
     targets: Vec<Profile>,
-) -> Result<(Vec<String>, usize)> {
+) -> Result<(Vec<String>, usize, Vec<(String, String)>)> {
+    stage_credentials(
+        app.path().app_data_dir().map_err(err)?.join("keys"),
+        text,
+        password,
+        targets,
+    )
+    .await
+}
+
+pub(super) async fn stage_credentials(
+    root: std::path::PathBuf,
+    text: String,
+    password: String,
+    targets: Vec<Profile>,
+) -> Result<(Vec<String>, usize, Vec<(String, String)>)> {
     let text = Zeroizing::new(text);
     let password = Zeroizing::new(password);
     if text.len() > 8 * 1024 * 1024 || targets.len() > 1000 {
@@ -228,26 +288,42 @@ pub async fn import_passwords(
         let (rows, _) = parse(&text, &password)?;
         let mut saved = Vec::new();
         let mut failed = 0;
+        let mut paths = Vec::new();
         for target in targets {
-            let Some(secret) = rows
-                .iter()
-                .find(|row| {
-                    row.host == target.host
-                        && row.user == target.user
-                        && row.port == target.port
-                        && row.password.is_some()
-                })
-                .and_then(|row| row.password.as_ref())
-            else {
+            if !target.key_path.is_empty() {
                 continue;
-            };
-            if target.stage_import(secret).is_ok() {
+            }
+            let mut matches = rows.iter().filter(|row| {
+                row.host == target.host
+                    && row.user == target.user
+                    && row.port == target.port
+                    && (row.password.is_some() || row.key_id.is_some())
+            });
+            let Some(row) = matches.next() else { continue };
+            if matches.next().is_some() {
+                failed += 1;
+                continue;
+            }
+            if let Some(private) = &row.private {
+                let id = target.id.clone();
+                match keys::import_pair(&root, private, target) {
+                    Ok(path) => {
+                        paths.push((id.clone(), path));
+                        saved.push(id);
+                    }
+                    Err(_) => failed += 1,
+                }
+            } else if row
+                .password
+                .as_ref()
+                .is_some_and(|secret| target.stage_import(secret).is_ok())
+            {
                 saved.push(target.id)
             } else {
                 failed += 1
             }
         }
-        Ok((saved, failed))
+        Ok((saved, failed, paths))
     })
     .await
     .map_err(err)?
@@ -270,7 +346,7 @@ pub async fn export_addresses(data: String) -> Result<bool> {
 pub async fn import_termora(
     text: String,
     password: String,
-) -> Result<(Vec<Imported>, usize, usize)> {
+) -> Result<(Vec<Imported>, usize, usize, usize)> {
     let text = Zeroizing::new(text);
     let password = Zeroizing::new(password);
     if text.len() > 8 * 1024 * 1024 {
@@ -278,11 +354,50 @@ pub async fn import_termora(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let (items, skipped) = parse(&text, &password)?;
-        let available = items.iter().filter(|row| row.password.is_some()).count();
-        Ok((items, skipped, available))
+        let missing = items
+            .iter()
+            .filter(|row| row.key_id.is_some() && row.private.is_none())
+            .count();
+        let available = items
+            .iter()
+            .filter(|row| row.password.is_some() || row.key_id.is_some())
+            .count();
+        Ok((items, skipped, available, missing))
     })
     .await
     .map_err(err)?
+}
+
+#[test]
+fn public_key_reference_is_not_a_password() {
+    let mut fixture = serde_json::json!({
+        "hosts":[{"host":"localhost","username":"demo","port":22,
+            "authentication":{"type":"PublicKey","password":"pair-id"}}],
+        "keyPairs":[{"id":"another","privateKey":"unrelated"}]
+    });
+    let (items, _) = parse(&fixture.to_string(), "").unwrap();
+    assert!(items[0].password.is_none() && items[0].private.is_none());
+    fixture["keyPairs"][0]["id"] = "pair-id".into();
+    let (items, _) = parse(&fixture.to_string(), "").unwrap();
+    assert!(items[0].private.is_some());
+    let public = serde_json::to_string(&items).unwrap();
+    assert!(!public.contains("pair-id") && !public.contains("unrelated"));
+    let pair = fixture["keyPairs"][0].clone();
+    fixture["keyPairs"].as_array_mut().unwrap().push(pair);
+    assert!(parse(&fixture.to_string(), "").is_err());
+}
+
+#[test]
+fn invalid_ports_do_not_discard_other_hosts() {
+    let (rows, skipped) = parse(
+        r#"[{"host":"demo","user":"u","port":" 2222 "},
+        {"host":"broken","user":"u","port":65536},{"host":"bad","user":"u","port":"x"}]"#,
+        "",
+    )
+    .unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].port, 2222);
 }
 
 #[test]

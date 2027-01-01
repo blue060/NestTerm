@@ -161,7 +161,7 @@ fn generate_fixture() {
 
 use pkcs8::{DecodePrivateKey, EncodePrivateKey};
 use ssh_key::private::{EcdsaKeypair as Ec, KeypairData as Pair};
-fn to_der(k: &PrivateKey) -> Result<pkcs8::SecretDocument> {
+pub(super) fn to_der(k: &PrivateKey) -> Result<pkcs8::SecretDocument> {
     match k.key_data() {
         Pair::Ed25519(p) => ed25519_dalek::SigningKey::try_from(p)
             .map_err(err)?
@@ -199,6 +199,57 @@ fn to_der(k: &PrivateKey) -> Result<pkcs8::SecretDocument> {
     }
     .map_err(err)
 }
+pub(super) fn import_pair(root: &Path, encoded: &str, mut profile: Profile) -> Result<String> {
+    use ssh_key::rand_core::RngCore;
+    let mut random = Zeroizing::new([0u8; 32]);
+    OsRng.try_fill_bytes(&mut *random).map_err(err)?;
+    let pass = Zeroizing::new(STANDARD_NO_PAD.encode(&*random));
+    let path = write_pair(root, encoded, &pass)?;
+    profile.key_path = path.to_string_lossy().into_owned();
+    if let Err(e) = profile.stage_import(&pass) {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(profile.key_path)
+}
+
+fn write_pair(root: &Path, encoded: &str, pass: &str) -> Result<PathBuf> {
+    if encoded.len() > 32768 {
+        return Err("密钥过大".into());
+    }
+    let der = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(err)?,
+    );
+    let key = from_der(&der)?;
+    let data = key
+        .encrypt(&mut OsRng, pass)
+        .map_err(err)?
+        .to_openssh(LineEnding::LF)
+        .map_err(err)?;
+    fs::create_dir_all(root).map_err(err)?;
+    if root.symlink_metadata().map_err(err)?.is_symlink() {
+        return Err("拒绝使用符号链接目录".into());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+    let path = location(
+        root,
+        &format!(
+            "import-{}",
+            file.path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches('.')
+        ),
+    )?;
+    file.write_all(data.as_bytes()).map_err(err)?;
+    file.as_file().sync_all().map_err(err)?;
+    file.persist_noclobber(&path).map_err(|e| err(e.error))?;
+    Ok(path)
+}
+
 fn from_der(bytes: &[u8]) -> Result<PrivateKey> {
     let pair = if let Ok(k) = ed25519_dalek::SigningKey::from_pkcs8_der(bytes) {
         Pair::Ed25519(k.into())

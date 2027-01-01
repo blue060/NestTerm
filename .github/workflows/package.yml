@@ -42,7 +42,7 @@ jobs:
       - run: npx vitest run
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - if: runner.os == 'Windows'
-        name: Verify PowerShell PTY and imported password in Credential Manager
+        name: Verify PowerShell PTY, SSH key and password import in Credential Manager
         timeout-minutes: 3
         shell: pwsh
         run: |

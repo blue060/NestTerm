@@ -21,7 +21,7 @@ const colors: Record<string, string> = {
   "Everforest Light":
     "fefbf1 5c6a72 e3e4bc b54042 536f16 94631a 326d86 a44473 1d7664",
   "Octocat Dark":
-    "101216 8b949e 344d69 ff7870 81d492 f1c26c 70baff c49af1 79d4dd",
+    "101216 d9d9d9 344d69 ff7870 81d492 f1c26c 70baff c49af1 79d4dd",
   "Octocat Light":
     "f4f4f4 3e3e3e cddfee b52436 267539 906419 155fad 753fad 12737b",
   "Night Owl": "011627 d6deeb 80a4c2 ef5350 22da6e c5e478 82aaff c792ea 21c7a8",
@@ -30,7 +30,7 @@ const colors: Record<string, string> = {
   "Nord Light":
     "e5e9f0 414858 cdd9e9 a6384c 4d6b37 865819 3c6294 874978 286c7e",
   "GitHub Dark":
-    "101216 8b949e 254264 ff7b72 7ee787 e3b341 79c0ff d2a8ff 6cd9de",
+    "101216 d9d9d9 254264 ff7b72 7ee787 e3b341 79c0ff d2a8ff 6cd9de",
   "GitHub Light":
     "f4f4f4 3e3e3e c8e1ff cf222e 116329 875900 0969da 8250df 047080",
   Novel: "dfdbc3 3b2322 e5d4af 983d31 51682c 805416 365b8c 864476 336e66",
