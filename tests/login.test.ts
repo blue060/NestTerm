@@ -629,3 +629,45 @@ test("重启后首页按分组筛选并使用已固定指纹的系统凭据连�
     expect(root.querySelector('input[type=password]')).toBeNull()
   }finally{app.unmount();root.remove()}
 })
+
+test("WebDAV 密码范围排除私钥、交互认证、代理、跳板和本地终端，不自动恢复已清除的凭据", async()=>{
+  localStorage.clear();
+  const rows=[
+    {},{keyPath:"/fixture.key"},{interactive:true},{proxyHost:"proxy.test"},{jumpId:"0"},
+    {protocol:"本地终端"},{protocol:"串口"},{stored:false},{stored:false}
+  ].map((meta,i)=>({name:"demo"+i,id:String(i),host:"test"+i+".invalid",user:"demo",port:22,group:"",stored:true,...meta}));
+  localStorage.hosts=JSON.stringify(rows);
+  localStorage.setItem("password-forgotten:7","1");
+  invoke.mockReset().mockImplementation(async(op,args)=>{
+    if(op==="cloud_sync")return {etag:'"a"',data:JSON.stringify({version:1,hosts:[],rules:[]})};
+    if(op==="sync_passwords")return {uploaded:1,restored:["8"],versions:{"8":"v1"},conflicts:{}};
+  });
+  const root=document.createElement("div");
+  document.body.append(root);
+  const app=createApp(App);
+  app.mount(root);
+  try{
+    root.querySelector<HTMLButtonElement>(".prefs")!.click();
+    await nextTick();
+    [...root.querySelectorAll<HTMLButtonElement>(".categories button")].find(b=>b.textContent==="同步")!.click();
+    await nextTick();
+    async function fill(selector:string,v:string){
+      const el=root.querySelector<HTMLInputElement>(selector)!;
+      el.value=v;el.dispatchEvent(new Event("input"));await nextTick();
+    }
+    await fill("input[placeholder^=https]","https://example.invalid/");
+    await fill("input[placeholder=用户名]","fixture");
+    await fill("input[placeholder=应用密码]","temporary");
+    root.querySelector<HTMLInputElement>(".sync-password input")!.click();
+    await nextTick();
+    expect(root.querySelectorAll(".cloud input[type=password]")).toHaveLength(1);
+    root.querySelector<HTMLButtonElement>(".sync-actions button")!.click();
+    await vi.waitFor(()=>expect(root.textContent).toContain("已接收 1 个"));
+    const call=invoke.mock.calls.find(([op])=>op==="sync_passwords")!;
+    expect(call[1].targets.map((t:any)=>t.profile.id)).toEqual(["0","8"]);
+    expect(JSON.parse(localStorage.hosts).find((h:any)=>h.id==="8").stored).toBe(true);
+    expect(localStorage.getItem('["test8.invalid",22]')).toBeNull();
+    expect(call[1]).not.toHaveProperty("secret");
+    expect(JSON.stringify(localStorage)).not.toContain("temporary");
+  }finally{app.unmount();root.remove()}
+});

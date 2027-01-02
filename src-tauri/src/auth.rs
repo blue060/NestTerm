@@ -39,7 +39,7 @@ impl Profile {
         self.verify_and_auth(connection, source, Zeroizing::new(String::new()))
             .map_err(|e| format!("停止重连 {e}"))
     }
-    fn entry(&self) -> Result<Entry> {
+    pub(crate) fn entry(&self) -> Result<Entry> {
         let mut hash = Sha256::new();
         for field in [
             &self.id,
@@ -54,7 +54,7 @@ impl Profile {
         }
         Entry::new("dev.termnest.client", &format!("{:x}", hash.finalize())).map_err(err)
     }
-    fn imported_entry(&self) -> Result<Entry> {
+    pub(crate) fn imported_entry(&self) -> Result<Entry> {
         let mut target = self.clone();
         target.pin = "pending-import".into();
         target.entry()
@@ -391,6 +391,9 @@ fn isolated_credentials() {
         tauri::async_runtime::block_on(save_credential(p.clone(), secret().to_string(), true))
             .unwrap();
         assert!(p.login(Source::Stored, empty()).unwrap().authenticated());
+        if p.key_path.is_empty() {
+            crate::cloud::passwords::isolated_roundtrip(p.clone());
+        }
         p.forget().unwrap();
         {
             let s = p.login(Source::Save, secret()).unwrap();

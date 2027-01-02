@@ -39,7 +39,8 @@ jobs:
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
           "C:\Strawberry\perl\bin" >> $env:GITHUB_PATH
       - run: npm ci
-      - run: npx vitest run
+      - name: Verify frontend including WebDAV scopes, conflict handling and automatic sync
+        run: npx vitest run --reporter=verbose
       - if: runner.os == 'Windows'
         name: Verify terminal font, background, ls columns and footer in Edge
         timeout-minutes: 5
@@ -52,6 +53,13 @@ jobs:
           $env:NODE_PATH = "$env:RUNNER_TEMP/grid-test/node_modules"
           node tests/windows-grid.mjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify HTTPS WebDAV password and key file round trips
+        run: |
+          python -m pip install cryptography
+          python tests/webdav_fixture.py
       - if: runner.os == 'Windows'
         name: Verify PowerShell PTY, SSH key and password import in Credential Manager
         timeout-minutes: 3

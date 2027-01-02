@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { bindings, defaultsKeys, allowedKeys, keyMap, validateKeyboard } from "./preferences";
 import {
   ref,
   computed,
@@ -74,6 +75,7 @@ import { showMenu, popup } from "./menu";
 import ContextMenu from "./ContextMenu.vue";
 import { addressId, type Address } from "./mirror";
 import Cloud from "./Cloud.vue";
+import { passwordChange, type PasswordHooks } from "./sync";
 import Rules from "./Rules.vue";
 import Keys from "./Keys.vue";
 import Macros from "./Macros.vue";
@@ -302,6 +304,7 @@ async function forget(h: Host) {
   if (!h.stored) return;
   await invoke("forget", { profile: profile(h) });
   h.stored = false;
+  localStorage.setItem("password-forgotten:"+h.id,"1");
   draft.value.stored = false;
   if (h.importedKey) {
     if (draft.value.keyPath === h.keyPath) {
@@ -404,6 +407,7 @@ async function update(action: "save" | "forget" | "delete", saveSecret=false) {
       localStorage.setItem(pinKey(h),pin)
       h.stored=true
       if(!h.id)h.id=id
+      passwordChange.value++;
     }
     if (old && (action === "forget" || (action === "save" && changed))) await forget(old);
     if (action === "forget") { password.value = ""; return; }
@@ -984,8 +988,10 @@ async function login() {
     ) {
       hosts.value.push({ ...h });
     }
-    if (source === "save")
+    if (source === "save") {
       hosts.value.find((a) => a.id === h.id)!.stored = true;
+      passwordChange.value++;
+    }
     if (action.value === "monitor") {
       if (!primary.value || primary.value.files || primary.value.owner !== JSON.stringify(profile(h))) {
         await invoke("discard_pending", { id });
@@ -1118,37 +1124,16 @@ function focusSearch() {
   sidebar.value = true;
   nextTick(() => search.value?.focus());
 }
-const bindings = {
-  t: "新建标签",
-  k: "快速连接",
-  b: "显示或隐藏侧栏",
-  n: "添加主机",
-  l: "本地终端",
-  j: "全局搜索",
-};
-const defaultsKeys = Object.keys(bindings);
-const allowedKeys = "bdeghijklmnortuy".split("");
 const mappingText = ref(""),
   mappingStatus = ref("");
 function importBindings() {
   try {
-    const data = JSON.parse(mappingText.value);
-    const values = defaultsKeys.map((k) => data[k]);
-    if (
-      values.some((k) => !allowedKeys.includes(k)) ||
-      new Set(values).size !== values.length
-    )
-      throw Error();
-    keyMap.value = Object.fromEntries(defaultsKeys.map((k) => [k, data[k]]));
+    keyMap.value = validateKeyboard(JSON.parse(mappingText.value));
     mappingStatus.value = "已应用";
   } catch {
     mappingStatus.value = "组合无效或重复，请参照导出的格式";
   }
 }
-const keyMap = ref<Record<string, string>>({
-  ...Object.fromEntries(defaultsKeys.map((k) => [k, k])),
-  ...JSON.parse(localStorage.bindings || "{}"),
-});
 watch(keyMap, (v) => (localStorage.bindings = JSON.stringify(v)), {
   deep: true,
 });
@@ -1887,6 +1872,18 @@ const resumeDefault = ref(localStorage.resumeDefault === "true"),
   withPasswords = ref(false),
   syncMsg = ref("");
 watch(resumeDefault, (v) => (localStorage.resumeDefault = String(v)));
+const passwordHooks:PasswordHooks = {
+  targets:()=>hosts.value.filter(h=>remoteHost(h) && !h.keyPath && !h.interactive &&
+    !h.jumpId && !h.proxyHost && (h.stored || !localStorage.getItem("password-forgotten:"+h.id)))
+    .map(h=>({profile:direct(h),stored:h.stored})),
+  restored(targets){
+    for(const {profile:p} of targets){
+      const h=hosts.value.find(h=>h.id===p.id);
+      if(h && remoteHost(h) && !h.interactive && !h.jumpId && !h.proxyHost && !h.keyPath &&
+        addressId(h)===addressId(p) && direct(h).pin===p.pin) h.stored=true;
+    }
+  }
+};
 function addresses() {
   return hosts.value
     .filter(remoteHost)
@@ -1958,6 +1955,7 @@ async function importTermora() {
         const [saved, failed, paths] = await invoke<[string[], number, [string,string][]]>("import_passwords", { text, password, targets });
         const ids = new Set(saved);
         const importedKeys = new Map(paths);
+        if(saved.length)passwordChange.value++;
         for (const host of hosts.value) {
           if (!ids.has(host.id) || host.stored || host.keyPath || host.interactive ||
               !targets.some(t => t.id === host.id && addressId(t) === addressId(host))) continue;
@@ -2248,7 +2246,7 @@ function mergeHosts(list: unknown[]) {
     </div>
     <div class="protocols"><button v-for="(p,i) in protocols" :key="p" :title="['VNC 远程桌面','FTP / FTPS 文件管理','S3 对象存储'][i]" @click="openRemote(p)"><component :is="[Monitor,FolderOpen,CloudIcon][i]"/>{{p}}</button></div>
     <button class="prefs" @click="settings = true">
-      <Settings2 />偏好设置<small>v0.19.6</small>
+      <Settings2 />偏好设置<small>v0.19.7</small>
     </button>
     <SidebarGrip />
   </aside>
@@ -2797,7 +2795,7 @@ function mergeHosts(list: unknown[]) {
           >
         </section>
         <section v-else-if="section === '同步'">
-          <Cloud :reconcile="syncAddresses" :addresses="addresses" :merge="mergeHosts">
+          <Cloud :passwords="passwordHooks" :reconcile="syncAddresses" :addresses="addresses" :merge="mergeHosts">
             <button type="button" @click="exportList"><ArrowRight />导出</button>
             <button type="button" :disabled="importing" @click="migrationPicker?.click()"><FolderOpen />导入</button>
           </Cloud>
@@ -2838,7 +2836,7 @@ function mergeHosts(list: unknown[]) {
           </div>
         </section>
         <section v-else-if="section === '关于'">
-          <b>NestTerm 0.19.6</b
+          <b>NestTerm 0.19.7</b
           ><small>Tauri 2 · Vue 3 · xterm.js · libssh2 · portable-pty</small
           ><small
             >本地终端使用系统默认 Shell。工作区恢复不会自动启动本地进程。</small

@@ -386,3 +386,166 @@ fn rsa_der_roundtrip() {
         k.public_key()
     );
 }
+
+// Only portable, passphrase-protected managed keys participate. Imported keys
+// use a random device-local passphrase and cannot be used on another device.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PortableKey {
+    name: String,
+    openssh: String,
+}
+fn validate_portable(root: &Path, item: &PortableKey) -> Result<PathBuf> {
+    let path = location(root, &item.name)?;
+    if item.name.starts_with("import-")
+        || item.openssh.len() > 65536
+        || !PrivateKey::from_openssh(&item.openssh)
+            .map_err(|_| "云端密钥格式无效")?
+            .is_encrypted()
+    {
+        return Err("只能同步由用户设置口令的加密 OpenSSH 密钥".into());
+    }
+    Ok(path)
+}
+fn exchange_keys(
+    root: &Path,
+    mut request: impl FnMut(Option<&str>, &str) -> Result<cloud::Snapshot>,
+) -> Result<(usize, usize)> {
+    let (mut items, tag) = match request(None, "") {
+        Ok(snapshot) => (
+            serde_json::from_str::<Vec<PortableKey>>(&snapshot.data.ok_or("密钥文件为空")?)
+                .map_err(|_| "密钥文件格式无效")?,
+            Some(snapshot.etag),
+        ),
+        Err(e) if e.starts_with("WebDAV 404：") => (vec![], None),
+        Err(e) => return Err(e),
+    };
+    let mut index = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        validate_portable(root, item)?;
+        if index.insert(item.name.to_lowercase(), i).is_some() {
+            return Err("云端存在同名密钥，请检查名称".into());
+        }
+    }
+    let mut restore = vec![true; items.len()];
+    let before = items.len();
+    for entry in manage(root, "list", String::new(), "")? {
+        if entry.name.starts_with("import-") {
+            continue;
+        }
+        let item = PortableKey {
+            name: entry.name,
+            openssh: fs::read_to_string(entry.path).map_err(err)?,
+        };
+        validate_portable(root, &item)?;
+        if let Some(&i) = index.get(&item.name.to_lowercase()) {
+            if i >= before || items[i].openssh != item.openssh {
+                return Err(format!(
+                    "密钥 {} 同名但内容不同，未覆盖，请先更名",
+                    item.name
+                ));
+            }
+            restore[i] = false;
+        } else {
+            index.insert(item.name.to_lowercase(), items.len());
+            items.push(item);
+        }
+    }
+    if items.len() > before {
+        if tag.as_deref() == Some("") {
+            return Err("密钥文件缺少版本标识，未覆盖".into());
+        }
+        request(
+            Some(&serde_json::to_string(&items).map_err(err)?),
+            tag.as_deref().unwrap_or(""),
+        )?;
+    }
+    let mut received = 0;
+    for (item, needed) in items.iter().zip(restore) {
+        if !needed {
+            continue;
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+        tmp.write_all(item.openssh.as_bytes()).map_err(err)?;
+        tmp.as_file().sync_all().map_err(err)?;
+        tmp.persist_noclobber(location(root, &item.name)?)
+            .map_err(|e| err(e.error))?;
+        received += 1;
+    }
+    Ok((items.len() - before, received))
+}
+#[tauri::command]
+pub async fn sync_keys(
+    app: tauri::AppHandle,
+    url: String,
+    user: String,
+    token: String,
+) -> Result<(usize, usize)> {
+    let token = Zeroizing::new(token);
+    let root = app.path().app_data_dir().map_err(err)?.join("keys");
+    tauri::async_runtime::spawn_blocking(move || {
+        exchange_keys(&root, |body, tag| {
+            cloud::dav(&url, &user, &token, body, tag, cloud::DavFile::Keys)
+        })
+    })
+    .await
+    .map_err(err)?
+}
+#[test]
+fn sync_portable_keys() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let pass = "fixture-passphrase";
+    let list = manage(a.path(), "ed25519", "demo".into(), pass).unwrap();
+    fs::copy(&list[0].path, location(a.path(), "import-device").unwrap()).unwrap();
+    let snapshot = |data: Option<String>| {
+        Ok(cloud::Snapshot {
+            data,
+            etag: "\"1\"".into(),
+        })
+    };
+    let mut data = String::new();
+    assert_eq!(
+        exchange_keys(a.path(), |body, tag| {
+            assert_eq!(tag, "");
+            let Some(body) = body else {
+                return Err("WebDAV 404：fixture".into());
+            };
+            data = body.to_owned();
+            snapshot(None)
+        })
+        .unwrap(),
+        (1, 0)
+    );
+    assert!(!data.contains(pass) && !data.contains("import-device"));
+    let fetch = |body: Option<&str>, _: &str| {
+        assert!(body.is_none());
+        snapshot(Some(data.clone()))
+    };
+    assert_eq!(exchange_keys(b.path(), fetch).unwrap(), (0, 1));
+    assert_eq!(exchange_keys(b.path(), fetch).unwrap(), (0, 0));
+    let path = location(b.path(), "demo").unwrap();
+    let restored = PrivateKey::read_openssh_file(&path).unwrap();
+    assert!(restored.is_encrypted() && restored.decrypt(pass).is_ok());
+    let mut other = serde_json::from_str::<Vec<PortableKey>>(&data)
+        .unwrap()
+        .remove(0);
+    other.name = "../test".into();
+    assert!(validate_portable(b.path(), &other).is_err());
+    other.name = "demo".into();
+    other.openssh = restored
+        .decrypt(pass)
+        .unwrap()
+        .to_openssh(LineEnding::LF)
+        .unwrap()
+        .to_string();
+    assert!(validate_portable(b.path(), &other).is_err());
+    assert!(cloud::dav(
+        "http://example.invalid",
+        "demo",
+        "fixture",
+        None,
+        "",
+        cloud::DavFile::Keys
+    )
+    .is_err());
+}

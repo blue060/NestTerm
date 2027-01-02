@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Key, Copy, Trash2 } from "lucide-vue-next";
+import { keyChange } from "./sync";
 import KeyActions from "./KeyActions.vue";
 const keyActions = ref<InstanceType<typeof KeyActions>>();
 type KeyInfo = {
@@ -59,6 +60,7 @@ async function manage(op: string, id = "") {
       list.value.map((k) => k.path),
     );
     if (op !== "list") {
+      if (op !== "remove") keyChange.value++;
       msg.value =
         op === "remove" ? "密钥已删除" : "已生成加密私钥，请妥善保管口令";
       name.value = "";
@@ -118,7 +120,7 @@ onMounted(() => manage("list"));
         </button>
       </div>
       <small
-        >加密私钥保存在应用数据目录，不上传。删除无法恢复，请先备份。可在主机属性中引用已有私钥。</small
+        >密钥保存在本机。勾选「我的密钥」后，可同步在此生成的加密私钥。删除本机密钥不会删除云端副本。</small
       >
       <KeyActions
         ref="keyActions"

@@ -123,7 +123,7 @@ test("WebDAV preview requires confirmation and keeps tokens and unlock secrets o
     "example-token",
     "only-fixture-pass",
   ];
-  root.querySelectorAll("input").forEach((x, i) => {
+  root.querySelectorAll("input:not([type=checkbox])").forEach((x, i) => {
     x.value = vals[i];
     x.dispatchEvent(new Event("input"));
   });
@@ -154,7 +154,7 @@ test("WebDAV preview requires confirmation and keeps tokens and unlock secrets o
   app.unmount();
 });
 
-import { startSync, stopSync, automatic } from "../sync";
+import { startSync, stopSync, automatic, passwordChange } from "../sync";
 import { ref } from "vue";
 test("automatic WebDAV coalesces edits and stops on conflict", async () => {
   vi.useFakeTimers();
@@ -163,7 +163,6 @@ test("automatic WebDAV coalesces edits and stops on conflict", async () => {
     url: "https://example.invalid",
     user: "test",
     token: "fake",
-    secret: "fixture",
     etag: '"1"',
   };
   try {
@@ -245,7 +244,6 @@ test("automatic pull applies remote deletion, then uploads local deletion using 
       {
         url: "https://test.invalid",
         token: "fake",
-        secret: "secret",
         user: "demo",
         etag: '"1"',
       },
@@ -299,7 +297,7 @@ test("WebDAV restart reconciles another device's deletion and resolves concurren
   });
   app.mount(root);
   invoke.mockResolvedValueOnce({ etag: '"v2"', data: JSON.stringify(remote) });
-  root.querySelectorAll("input").forEach((x, i) => {
+  root.querySelectorAll("input:not([type=checkbox])").forEach((x, i) => {
     x.value = [endpoint, "alice", "test-private", "123456"][i];
     x.dispatchEvent(new Event("input"));
   });
@@ -320,7 +318,7 @@ test("WebDAV restart reconciles another device's deletion and resolves concurren
   });
   await nextTick();
   expect(find("合并到本机").disabled).toBe(true);
-  const consent = root.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  const consent = root.querySelector<HTMLInputElement>(".choice input[type=checkbox]")!;
   consent.checked = true;
   consent.dispatchEvent(new Event("change"));
   await nextTick();
@@ -348,7 +346,7 @@ test.each(["closed", "missing", "changed"])("ignore stale WebDAV download after 
       : resolve({ data: snap("remote"), etag: '"old"' });
   }));
   app.mount(root);
-  root.querySelectorAll("input").forEach((field, index) => {
+  root.querySelectorAll("input:not([type=checkbox])").forEach((field, index) => {
     field.value = ["https://dav.example.test/", "demo", "fixture"][index];
     field.dispatchEvent(new Event("input"));
   });
@@ -382,7 +380,7 @@ test.each(["create", "merge", "denied"])("one-click WebDAV %s", async scenario =
       if (scenario === "create") throw "WebDAV 404：未找到快照";
       return { data: snap("remote"), etag: '"old"' };
     });
-    root.querySelectorAll("input").forEach((field, index) => {
+    root.querySelectorAll("input:not([type=checkbox])").forEach((field, index) => {
       field.value = ["https://dav.example.test/", "demo", "only-test"][index];
       field.dispatchEvent(new Event("input"));
     });
@@ -406,7 +404,7 @@ test("WebDAV 默认只需应用密码，未填写独立口令也能下载",async
   app.mount(root);
   try{
     invoke.mockResolvedValueOnce({etag:'"fixture"',data:JSON.stringify({version:1,hosts:[],rules:[]})});
-    const input=root.querySelectorAll("input");
+    const input=root.querySelectorAll("input:not([type=checkbox])");
     expect(input).toHaveLength(3);
     expect(root.textContent).not.toContain("兼容旧版加密快照");
     ["https://example.test/backup","demo","demo-app-password"].forEach((v,i)=>{
@@ -420,3 +418,203 @@ test("WebDAV 默认只需应用密码，未填写独立口令也能下载",async
     expect(JSON.stringify(localStorage)).not.toContain("demo-app-password");
   }finally{app.unmount()}
 })
+
+
+async function setupCloud(endpoint = "https://example.invalid/test/") {
+  const root=document.createElement("div");
+  const data=ref(decode(snap("one")).hosts);
+  const restored=vi.fn();
+  const app=createApp(Cloud,{
+    addresses:()=>data.value, reconcile:(rows:typeof data.value)=>{data.value=rows},merge:vi.fn(),
+    passwords:{targets:()=>[{profile:{...address("one"),id:"one",pin:"fixture",keyPath:""},stored:true}],restored}
+  });
+  app.mount(root);
+  const set=async(selector:string,v:string)=>{
+    const field=root.querySelector<HTMLInputElement>(selector)!;
+    field.value=v;
+    field.dispatchEvent(new Event(field.tagName==="SELECT"?"change":"input"));
+    await nextTick();
+  };
+  await set("input[placeholder^=https]",endpoint);
+  await set("input[placeholder=用户名]","demo");
+  await set("input[placeholder=应用密码]","app-fixture");
+  async function toggle(label:string){
+    const field=[...root.querySelectorAll(".sync-scope label")].find(l=>l.textContent?.includes(label))!.querySelector("input")!;
+    field.checked=!field.checked;field.dispatchEvent(new Event("change"));
+    await nextTick();
+  }
+  const sync=()=>root.querySelector<HTMLButtonElement>(".sync-actions button")!.click();
+  return {root,app,set,toggle,sync,restored,data};
+}
+test("部分同步仅改所选范围，密码默认关闭",async()=>{
+  const {app,toggle,sync,root}=await setupCloud();
+  try {
+    const cloud=JSON.stringify({version:1,hosts:[],rules:[literal]});
+    invoke.mockReset().mockResolvedValueOnce({data:cloud,etag:'"a"'}).mockResolvedValueOnce({etag:'"b"'});
+    await toggle("关键词");
+    sync();
+    await vi.waitFor(()=>expect(root.textContent).toContain("同步完成"));
+    expect(invoke.mock.calls.map(c=>c[0])).toEqual(["cloud_sync","cloud_sync"]);
+    expect(decode(invoke.mock.calls[1][1].upload).rules).toEqual(decode(cloud).rules);
+    expect(rules.value).toEqual([]);
+  }finally{app.unmount()}
+});
+test("SSH 密码明确勾选后仅需 HTTPS 和应用密码，冲突选择按版本提交",async()=>{
+  const {app,toggle,set,sync,root,restored}=await setupCloud("http://example.invalid/");
+  try {
+    invoke.mockReset().mockImplementation(async op=>op==="cloud_sync"?
+      {data:snap("one"),etag:'"a"'}:{conflicts:{one:"version1"},versions:{},restored:[],uploaded:0});
+    await toggle("SSH 密码");
+    sync();await nextTick();
+    expect(invoke).not.toHaveBeenCalled();
+    await set("input[placeholder^=https]","https://example.invalid/");
+    expect(root.querySelectorAll("input[type=password]")).toHaveLength(1);
+    sync();
+    await vi.waitFor(()=>expect(root.textContent).toContain("密码冲突"));
+    expect(invoke.mock.calls[0][1].secret).toBe("");
+    expect(restored).not.toHaveBeenCalled();
+    await set(".resolution select","remote");
+    invoke.mockResolvedValueOnce({data:snap("one"),etag:'"a"'}).mockResolvedValueOnce({
+      conflicts:{},versions:{one:"version1"},restored:["one"],uploaded:0,
+    });
+    sync();
+    await vi.waitFor(()=>expect(restored).toHaveBeenCalledOnce());
+    expect(invoke.mock.calls.at(-1)?.[1].targets[0].choice).toEqual({side:"remote",version:"version1"});
+    expect(invoke.mock.calls.at(-1)?.[1]).toMatchObject({user:"demo",token:"app-fixture"});
+    expect(invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty("secret");
+    expect(JSON.stringify(localStorage)).not.toContain("app-fixture");
+  }finally{app.unmount()}
+});
+test("数据变动策略在设置关闭后持续生效，空闲不轮询，密码更新和连续更改合并提交", async()=>{
+  const {app,toggle,set,sync,data}=await setupCloud();
+  let cloud=snap("one");
+  invoke.mockReset().mockImplementation(async (op,args)=>{
+    if(op==="sync_passwords")return {conflicts:{},versions:{},restored:[],uploaded:0};
+    if(args.upload)cloud=args.upload;
+    return {data:cloud,etag:'"1"'};
+  });
+  await set("[aria-label=同步策略]","change");
+  await toggle("SSH 密码");
+  sync();
+  await vi.waitFor(()=>expect(automatic.value).toBe(true));
+  app.unmount();
+  vi.useFakeTimers();
+  try{
+    invoke.mockClear();
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(invoke).not.toHaveBeenCalled();
+    data.value[0].name="draft";
+    await vi.advanceTimersByTimeAsync(1000);
+    data.value[0].name="changed";
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(decode(cloud).hosts[0].name).toBe("changed");
+    expect(invoke.mock.calls.map(c=>c[0])).toEqual(["cloud_sync","cloud_sync","sync_passwords"]);
+    invoke.mockClear();
+    passwordChange.value++;
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(invoke.mock.calls.map(c=>c[0])).toEqual(["cloud_sync","sync_passwords"]);
+    stopSync();
+    data.value[0].name="manual";
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  }finally{stopSync()}
+});
+
+test("退出同步页后，迟到的上传结果不读取凭据也不启用变动同步",async()=>{
+  const {app,toggle,set,sync}=await setupCloud();
+  let finish!:()=>void;
+  invoke.mockReset().mockRejectedValueOnce("WebDAV 404：missing")
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=()=>resolve({etag:'"uploaded"'})}));
+  await set("[aria-label=同步策略]","change");
+  await toggle("SSH 密码");
+  sync();
+  await vi.waitFor(()=>expect(finish).toBeTypeOf("function"));
+  app.unmount();
+  finish();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(automatic.value).toBe(false);
+});
+test("自动拉取合并不会回触发第二轮同步", async()=>{
+  vi.useFakeTimers();
+  const state=ref(snap("a"));
+  invoke.mockReset().mockImplementation(async(_,args)=>({etag:'"new"',data:args.upload||snap("a","b")}));
+  try{
+    startSync({url:"https://example.invalid/",user:"fixture",token:"fixture",etag:'"old"'},
+      ()=>state.value,{base:state.value,remove:false,onChange:true,apply:next=>{state.value=JSON.stringify(next)}});
+    state.value=snap("a","c");
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(decode(state.value).hosts).toHaveLength(3);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  }finally{stopSync()}
+});
+
+import { library } from "../macros";
+import { categories, saved, keyMap, defaultMap } from "../preferences";
+import { keyChange } from "../sync";
+test("WebDAV 六项范围可独立勾选，宏、键盘与分组代码片段双向合并，不触碰主机和高亮",async()=>{
+  const {app,root,sync,toggle,data}=await setupCloud();
+  const old=[...saved.value];
+  const macro={name:"test",steps:[{data:"pwd\r",wait:0}]};
+  const keyboard={...defaultMap,t:"k",k:"t"};
+  let cloud=JSON.stringify({...decode(snap("other")),rules:[literal],macros:[macro],keyboard,snippets:[{command:"whoami",group:"session"}]});
+  invoke.mockReset().mockImplementation(async(op,args)=>{
+    expect(op).toBe("cloud_sync");
+    if(args.upload)cloud=args.upload;
+    return {etag:'"abc"',data:cloud};
+  });
+  try {
+    expect([...root.querySelectorAll(".sync-scope label:not(.sync-password)")].map(l=>l.textContent?.trim())).toEqual(["我的主机","我的密钥","关键词高亮","宏","键盘","代码片段"]);
+    await toggle("我的主机"); await toggle("关键词");
+    expect(root.querySelector(".sync-password")).toBeNull();
+    await toggle("宏"); await toggle("键盘"); await toggle("代码片段");
+    saved.value=["uptime"];
+    sync();
+    await vi.waitFor(()=>expect(root.textContent).toContain("同步完成"));
+    expect(library.value).toEqual([macro]);
+    expect(keyMap.value).toEqual(keyboard);
+    expect(categories.value).toEqual([["whoami","session"]]);
+    expect(saved.value).toEqual(["whoami","uptime"]);
+    expect(rules.value).toEqual([]);
+    expect(data.value[0].name).toBe("one");
+    expect(decode(cloud).hosts).toEqual(decode(snap("other")).hosts);
+    expect(decode(cloud).rules).toEqual(validateRules([literal]));
+    await toggle("键盘");await toggle("代码片段");
+    keyMap.value={...defaultMap}; saved.value=[];
+    library.value[0].steps[0].data="hostname\r";
+    invoke.mockClear();
+    sync();
+    await vi.waitFor(()=>expect(invoke).toHaveBeenCalledTimes(2));
+    expect(decode(cloud).macros?.[0].steps[0].data).toBe("hostname\r");
+    expect(decode(cloud).keyboard).toEqual(keyboard);
+    expect(decode(cloud).snippets).toHaveLength(2);
+    expect(saved.value).toEqual([]);
+  }finally{app.unmount();library.value=[];saved.value=old;categories.value=[];keyMap.value={...defaultMap}}
+});
+test("仅同步我的密钥时，不读取或写入其他范围，生成密钥触发一次变动同步",async()=>{
+  const {app,toggle,sync,set,data}=await setupCloud();
+  try{
+    await toggle("我的主机");await toggle("关键词");await toggle("我的密钥");
+    await set("[aria-label=同步策略]","change");
+    invoke.mockReset().mockResolvedValue([1,0]);
+    sync();
+    await vi.waitFor(()=>expect(automatic.value).toBe(true));
+    expect(invoke.mock.calls.map(c=>c[0])).toEqual(["sync_keys"]);
+    expect(invoke.mock.calls[0][1]).toEqual({url:"https://example.invalid/test/",user:"demo",token:"app-fixture"});
+    vi.useFakeTimers();
+    data.value[0].name="skip";
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    keyChange.value++;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(invoke.mock.calls.map(c=>c[0])).toEqual(["sync_keys","sync_keys"]);
+  }finally{stopSync();app.unmount()}
+});
+test("拒绝异常快捷键、多行代码片段和无效宏，双端同时修改宏会提示冲突",()=>{
+  const rows=decode(snap());
+  for (const bad of [{keyboard:{...defaultMap,k:"b"}},{snippets:[{command:"bad\ncommand",group:""}]},{macros:[{name:"test",steps:[{data:"x",wait:-1}]}]}])
+    expect(()=>decode(JSON.stringify({...rows,...bad}))).toThrow();
+  const version=(data:string)=>({...rows,macros:[{name:"one",steps:[{data,wait:1}]}]});
+  expect(()=>combine(version("first"),version("a"),version("b"),true)).toThrow("冲突");
+  expect(combine(version("first"),version("a"),version("b"),true,()=>"remote")).toEqual(version("b"));
+});

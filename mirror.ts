@@ -1,3 +1,8 @@
+import {
+  defaultMap,
+  validatePreferences,
+  type Preferences,
+} from "./preferences";
 import { validateRules, type Rule } from "./rules";
 export type Address = {
   host: string;
@@ -6,7 +11,11 @@ export type Address = {
   user: string;
   group: string;
 };
-export type Snapshot = { version: 1; hosts: Address[]; rules: Rule[] };
+export type Snapshot = Preferences & {
+  version: 1;
+  hosts: Address[];
+  rules: Rule[];
+};
 export const addressId = (h: Pick<Address, "host" | "port" | "user">) =>
   JSON.stringify([h.host, h.port, h.user]);
 const ruleId = (r: Rule) => JSON.stringify([r.text, r.caseSensitive, r.regex]);
@@ -32,7 +41,12 @@ export function decode(raw: string): Snapshot {
       throw Error("无效云端主机");
     return { name, host, port, user, group };
   });
-  return { version: 1, hosts, rules: validateRules(d.rules) };
+  return {
+    version: 1,
+    hosts,
+    rules: validateRules(d.rules),
+    ...validatePreferences(d),
+  };
 }
 export type Resolve = (
   key: string,
@@ -111,11 +125,44 @@ export function combine(
     resolve,
   );
   if (hosts.length > 1000) throw Error("主机数量超限");
+  const extra: Preferences = {};
+  if (local.macros || remote.macros)
+    extra.macros = reconcile(
+      base.macros ?? [],
+      local.macros ?? [],
+      remote.macros ?? [],
+      (m) => JSON.stringify([m.name, "macro"]),
+      remove,
+      resolve,
+    );
+  if (local.snippets || remote.snippets)
+    extra.snippets = reconcile(
+      base.snippets ?? [],
+      local.snippets ?? [],
+      remote.snippets ?? [],
+      (s) => JSON.stringify([s.command, "snippet"]),
+      remove,
+      resolve,
+    );
+  if (local.keyboard && remote.keyboard) {
+    const before = base.keyboard ?? defaultMap;
+    const [map] = reconcile(
+      [before],
+      [local.keyboard],
+      [remote.keyboard],
+      () => JSON.stringify(["键盘", "keyboard"]),
+      remove,
+      resolve,
+    );
+    extra.keyboard = map;
+  } else if (local.keyboard || remote.keyboard)
+    extra.keyboard = local.keyboard ?? remote.keyboard;
   return {
     version: 1,
     hosts,
     rules: validateRules(
       reconcile(base.rules, local.rules, remote.rules, ruleId, remove, resolve),
     ),
+    ...validatePreferences(extra),
   };
 }

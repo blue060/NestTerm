@@ -6,6 +6,7 @@ import tempfile
 import threading
 import uuid
 import paramiko
+from webdav_fixture import endpoint
 
 class TestServer(paramiko.ServerInterface):
     def get_allowed_auths(self, username):
@@ -70,8 +71,9 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     listener.settimeout(0.2)
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    subprocess.run(test_command("isolated_credentials"), check=True, timeout=120,
-                   env=dict(os.environ, TN_AUTH_PORT=str(listener.getsockname()[1]),
+    with endpoint(tmp) as dav:
+        subprocess.run(test_command("isolated_credentials"), check=True, timeout=120,
+                   env=dict(os.environ, **dav, TN_AUTH_PORT=str(listener.getsockname()[1]),
                             TN_KEY=path, TN_GENERATED=generated_path, TN_TEST_ID=str(uuid.uuid4())))
     stop.set()
     thread.join()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { saved, categories } from "./preferences";
 import { ref, shallowRef, watch, nextTick, computed } from "vue";
 import { Zap, Radio, X, Trash2, Plus, CornerDownLeft } from "lucide-vue-next";
 import { live, deliver, type Target } from "./sessions";
@@ -13,12 +14,6 @@ const entries = computed(() =>
   props.order
     .map((id, i) => ({ id, index: i + 1, t: live.get(id)! }))
     .filter((x) => x.t),
-);
-const saved = ref<string[]>(
-  JSON.parse(localStorage.snippets || '["pwd","df -h","uptime"]'),
-);
-const categories = ref<[string, string][]>(
-  JSON.parse(localStorage.commandGroups || "[]"),
 );
 const folder = ref(""),
   groups = computed(() => [
